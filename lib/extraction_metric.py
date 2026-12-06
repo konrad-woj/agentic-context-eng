@@ -147,6 +147,18 @@ def dspy_example_to_dict(example: Any) -> dict:
 # ── Grounding checks ──────────────────────────────────────────────────────────
 
 
+def grounding_source(title: str, content: str) -> str:
+    """Text a value must appear in to count as grounded.
+
+    The extractor sees the title as well as the content, and HN items carry
+    their headline number (e.g. "... by 98%") only in the title.
+
+    Example:
+        score_self_consistency(extract, grounding_source(item["title"], item["content"]))
+    """
+    return f"{title}\n{content}"
+
+
 def _in_source(value: str, source: str) -> bool:
     return bool(value) and value.lower() in source.lower()
 

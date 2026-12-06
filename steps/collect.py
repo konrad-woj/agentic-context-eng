@@ -230,7 +230,7 @@ def fetch_arxiv(snapshot: dict, max_per_cat: int = 15) -> list[dict]:
                 "url":        url,
                 "github_url": gh.group(0) if gh else "",
                 "title":      txt("a:title").replace("\n", " "),
-                "abstract":   clamp(abstract),
+                "abstract":   abstract,
                 "authors":    authors[:5],
                 "published":  txt("a:published"),
             })

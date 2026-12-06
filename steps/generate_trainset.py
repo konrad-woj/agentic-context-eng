@@ -188,7 +188,7 @@ def extract_items(snapshots: list[dict]) -> list[dict]:
                 "source":      r["source"],
                 "title":       r["title"],
                 "date":        r.get("published", "")[:10],
-                "content":     r.get("summary", "")[:800],
+                "content":     r.get("summary", ""),
             })
 
         # HN — good mix, community signal
@@ -340,7 +340,7 @@ def generate_example(item: dict) -> dict | None:
         return None
 
     # Score quality
-    quality = score_extract(output, item["content"])
+    quality = score_extract(output, _metric.grounding_source(item["title"], item["content"]))
 
     return {
         # Input for SIMBA

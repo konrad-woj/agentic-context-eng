@@ -38,7 +38,10 @@ import dspy
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from lib.extraction_metric import ceiling_warning, dspy_example_to_dict, dspy_pred_to_dict, feedback_text, score_against_expected
+from lib.extraction_metric import (
+    ceiling_warning, dspy_example_to_dict, dspy_pred_to_dict, feedback_text, grounding_source,
+    score_against_expected,
+)
 from steps.optimize_prompts import (
     _LM_KWARGS, _PROVIDER, ExtractorProgram, PROMPTS_DIR, STUDENT_MODEL, load_trainset,
 )
@@ -69,7 +72,7 @@ GEPA_AUTO = os.environ.get("GEPA_AUTO") or "light"
 def extraction_metric_gepa(gold, pred, trace=None, pred_name=None, pred_trace=None):
     p = dspy_pred_to_dict(pred)
     e = dspy_example_to_dict(gold)
-    result = score_against_expected(p, e, gold.content)
+    result = score_against_expected(p, e, grounding_source(gold.title, gold.content))
     return dspy.Prediction(score=result["score"], feedback=feedback_text(result))
 
 

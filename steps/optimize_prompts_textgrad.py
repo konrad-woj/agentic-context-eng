@@ -61,7 +61,9 @@ from textgrad.engine import EngineLM
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from lib.extraction_metric import ceiling_warning, feedback_text, parse_extraction, score_against_expected
+from lib.extraction_metric import (
+    ceiling_warning, feedback_text, grounding_source, parse_extraction, score_against_expected,
+)
 
 load_dotenv()
 
@@ -215,7 +217,7 @@ def evaluate_extraction(predicted_text: str, example: dict) -> dict:
     precyzyjny i actionable, tym lepszy "gradient" dla optymalizatora.
     """
     pred   = parse_extraction(predicted_text)
-    source = example["input"]["content"]
+    source = grounding_source(example["input"]["title"], example["input"]["content"])
     result = score_against_expected(pred, example["output"], source)
 
     return {

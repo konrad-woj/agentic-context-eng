@@ -63,6 +63,14 @@ def test_valid_label_is_valid():
     assert r["score"] >= m.PASS_THRESHOLD
 
 
+def test_result_from_title_is_grounded():
+    title = "MCP server that reduces Claude Code context consumption by 98%"
+    content = "URL: https://example.com/context-mode\nPoints: 570 | Comments: 107"
+    label = GOOD | {"BENCHMARK": "N/A", "RESULT": "98%", "GITHUB_URL": "N/A"}
+    assert m.score_self_consistency(label, content)["valid"] is False
+    assert m.score_self_consistency(label, m.grounding_source(title, content))["valid"] is True
+
+
 @pytest.mark.parametrize("raw,field,expected", [
     ("n/a", "BENCHMARK", "N/A"),
     ("", "LICENSE", "unclear"),
