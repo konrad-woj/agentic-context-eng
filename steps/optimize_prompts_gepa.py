@@ -38,7 +38,7 @@ import dspy
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from lib.extraction_metric import dspy_example_to_dict, dspy_pred_to_dict, feedback_text, score_against_expected
+from lib.extraction_metric import ceiling_warning, dspy_example_to_dict, dspy_pred_to_dict, feedback_text, score_against_expected
 from steps.optimize_prompts import (
     _LM_KWARGS, _PROVIDER, ExtractorProgram, PROMPTS_DIR, STUDENT_MODEL, load_trainset,
 )
@@ -107,6 +107,7 @@ def run_gepa(
     ]
     baseline_avg = sum(baseline_scores) / len(baseline_scores)
     print(f"  Baseline score (dev, n=5): {baseline_avg:.3f}")
+    if (w := ceiling_warning(baseline_avg)): print(f"  {w}")
 
     optimized = optimizer.compile(program, trainset=trainset, valset=devset)
 

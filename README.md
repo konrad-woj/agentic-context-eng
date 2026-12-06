@@ -72,7 +72,11 @@ uv run score          # → artifacts/scores/playbook_diff.json + artifacts/play
 
 After `gen-trainset`, review `artifacts/trainset/review_report.md` and set
 `"approved": false` for any bad examples in `artifacts/trainset/trainset_domain.json`
-before running `optimize`.
+before running `optimize`. Check its **Label diversity** section first: if a field
+is N/A in more than 80% of approved examples, or the optimizer prints a baseline
+≥ 0.9, the trainset is too easy and optimizer comparisons will be noise.
+Labels with an invalid enum value or an ungrounded benchmark/number/URL are never
+auto-approved.
 
 `gen-digests` falls back to a hardcoded prompt if `optimize` hasn't been run.
 The SIMBA-optimized prompt produces better extractions but is not required.
@@ -104,10 +108,12 @@ Set `LLM_PROVIDER` in `.env` (copy from `.env.example`).
 | MLX (local)    | `mlx`          | `openai/unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit` | —                   |
 | Ollama (local) | `ollama`       | `ollama/qwen3.6:35b-a3b-q4_K_M`              | —                   |
 | Gemini         | `gemini`       | `gemini/gemini-2.5-flash`                    | `GEMINI_API_KEY`    |
-| Anthropic      | `gemini`       | `anthropic/claude-sonnet-4-20250514`         | `ANTHROPIC_API_KEY` |
-| OpenAI         | `gemini`       | `openai/gpt-4o`                              | `OPENAI_API_KEY`    |
+| Anthropic      | `api`          | set `MODEL`, e.g. `anthropic/claude-sonnet-4-20250514` | `ANTHROPIC_API_KEY` |
+| OpenAI         | `api`          | set `MODEL`, e.g. `openai/gpt-4o`            | `OPENAI_API_KEY`    |
 
 Override the default model by setting `MODEL` in `.env`. LiteLLM handles routing.
+`ollama` and `mlx` are the only values with special handling; any other value uses
+`MODEL` as-is (and falls back to `gemini/gemini-2.5-flash` if `MODEL` is unset).
 
 `optimize-gepa` and `optimize_prompts_textgrad.py` additionally use `REFLECTION_MODEL` for their reflection/gradient-generation step (defaults to a stronger tier of the same provider — e.g. `gemini-2.5-pro` when `LLM_PROVIDER=gemini`). `optimize-gepa` also reads `GEPA_AUTO` (`light`/`medium`/`heavy`, default `light`) as a cost/quality dial.
 

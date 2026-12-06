@@ -1,6 +1,7 @@
 # Experiments
 
-Log of alternative approaches explored on the `experiment` branch, benchmarked
+Log of alternative approaches (first explored on an `experiment` branch, now on
+`main`), benchmarked
 or compared against the default pipeline (`steps/`, see `README.md`). New
 experiments get appended as new numbered sections below.
 
@@ -9,7 +10,15 @@ experiments get appended as new numbered sections below.
 All three optimize the exact same thing: the domain-level "AI Knowledge
 Extractor" Signature (`steps/optimize_prompts.py::AINewsExtractor`), against
 the same `artifacts/trainset/trainset_domain.json`, scored by the same
-metric (`lib/extraction_metric.py::score_against_expected`). That's
+metric (`lib/extraction_metric.py::score_against_expected`).
+
+Metric revision (Dec 2026): the first rubric only accepted 10 named
+benchmarks and gave full credit for N/A, so every trainset label had
+BENCHMARK = N/A and baselines sat at ~0.97 — too close to the ceiling for any
+comparison to mean anything. The metric now accepts any benchmark named in
+the source, scores N/A against the reference label, and treats ungrounded
+benchmarks/numbers/URLs as hallucinations. Results produced with the old
+rubric (incl. `backup/trainset*`) are not comparable with new runs. That's
 deliberate — it's what makes `compare-optimizers` (§2) a fair comparison
 instead of three different rubrics in a trenchcoat.
 

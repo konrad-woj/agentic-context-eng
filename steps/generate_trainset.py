@@ -28,6 +28,7 @@ Cost: ~$0.05 (Gemini Flash, ~30 calls)
 import os
 import json
 import random
+import re
 import sys
 import time
 from pathlib import Path
@@ -72,7 +73,7 @@ EXTRACTOR_FORMAT = """
 TITLE: <title, max 80 chars>
 SOURCE_TYPE: <arxiv | blog | hackernews | other>
 MATURITY: <research | beta | production>
-BENCHMARK: <name from: MMLU, HumanEval, GSM8K, SWE-bench, HELM, BIG-Bench, OSWorld, WebArena, GPQA, LiveCodeBench | N/A>
+BENCHMARK: <benchmark or dataset named in the source, e.g. SWE-bench, MMLU, GSM8K | N/A>
 RESULT: <exact numeric result e.g. 87.3% | N/A>
 REPLACES: <what this concretely replaces or improves | N/A>
 GITHUB_URL: <full github.com/org/repo URL | N/A>
@@ -93,8 +94,9 @@ Rules:
     research  = paper/preprint, no public API, no production deployments mentioned
     beta      = public API/demo exists but labeled preview/beta, or <6 months old with limited adoption
     production = stable API, widely deployed, used by paying customers or major orgs
-- BENCHMARK: use only benchmark names from the allowed list. If a different benchmark
-  is mentioned, use N/A rather than inventing a match.
+- BENCHMARK: the benchmark or evaluation dataset the source reports results on, spelled
+  as in the source (e.g. SWE-bench, MMLU, GSM8K, a named domain dataset). Use N/A only
+  if the source reports no evaluation at all. Never name a benchmark the source does not.
 - RESULT: copy the exact number from the source. If range given, use the best result.
 - REPLACES: the specific existing tool, method, or approach that this work makes obsolete
   or directly competes with. This is NOT the paper's own contribution — it is the thing
@@ -223,11 +225,54 @@ def select_balanced(items: list[dict], n_per_snapshot: int) -> list[dict]:
 
         for src_type, target in targets.items():
             pool = by_type.get(src_type, [])
-            selected.extend(
-                random.sample(pool, min(target, len(pool)))
-            )
+            # Prefer items that report results: random arXiv picks are mostly
+            # qualitative, which made N/A the right answer for every
+            # BENCHMARK/RESULT and left the optimizers nothing to learn.
+            quant = [i for i in pool if is_quantitative(i)]
+            rest  = [i for i in pool if not is_quantitative(i)]
+            n_quant = min(len(quant), max(1, round(target * QUANT_SHARE)))
+            picked  = random.sample(quant, n_quant)
+            picked += random.sample(rest, min(target - n_quant, len(rest)))
+            selected.extend(picked)
 
     return selected
+
+
+QUANT_SHARE = 0.5   # target share of items per source type that report numeric results
+
+_QUANT_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*%|state[- ]of[- ]the[- ]art|\bSOTA\b|outperform|accuracy|pass@\d|"
+    r"\bbenchmark|\bscore[sd]?\b",
+    re.IGNORECASE,
+)
+
+
+def is_quantitative(item: dict) -> bool:
+    """True if the item likely reports an evaluation result (number + benchmark-ish wording)."""
+    text = f"{item.get('title', '')} {item.get('content', '')}"
+    named = any(b.lower() in text.lower() for b in _metric.KNOWN_BENCHMARKS)
+    return named or (bool(_QUANT_RE.search(text)) and bool(re.search(r"\d", text)))
+
+
+def saturation_stats(examples: list[dict]) -> list[str]:
+    """Report lines warning when labels are too uniform for an optimizer to learn from."""
+    approved = [e for e in examples if e.get("approved")]
+    if not approved:
+        return ["- No approved examples yet."]
+    n = len(approved)
+    lines = []
+    for field in ("BENCHMARK", "RESULT", "GITHUB_URL", "REPLACES"):
+        na = sum(_metric.normalize(e["output"])[field] == _metric.NA for e in approved)
+        flag = "  ⚠ too uniform" if na / n > 0.8 else ""
+        lines.append(f"- {field}: {na}/{n} N/A ({na / n:.0%}){flag}")
+    mats = {}
+    for e in approved:
+        m = _metric.normalize(e["output"])["MATURITY"]
+        mats[m] = mats.get(m, 0) + 1
+    lines.append(f"- MATURITY distribution: {mats}")
+    avg_q = sum(e["quality"]["score"] for e in approved) / n
+    lines.append(f"- Avg self-consistency score: {avg_q:.2f}")
+    return lines
 
 
 # ── Generate one example ──────────────────────────────────────────────────────
@@ -305,7 +350,8 @@ def generate_example(item: dict) -> dict | None:
         "snapshot_id": item["snapshot_id"],
         "label":       item["label"],
         # Review flags
-        "approved":    quality["score"] >= 0.7,   # auto-approve if score is high
+        # auto-approve only valid labels (no invalid enum / hallucination) above threshold
+        "approved":    quality["valid"] and quality["score"] >= _metric.PASS_THRESHOLD,
         "review_note": (
             "; ".join(quality["problems"])
             if quality["problems"] else "auto-approved"
@@ -327,9 +373,16 @@ def write_review_report(examples: list[dict]) -> None:
         f"Auto-approved: {sum(1 for e in examples if e['approved'])}",
         f"Needs review: {sum(1 for e in examples if not e['approved'])}",
         "",
+        "## Label diversity (approved examples)",
+        "",
+        "If a field is N/A in >80% of examples the optimizer cannot learn it —",
+        "collect more quantitative items or hand-label some before running optimize.",
+        "",
+        *saturation_stats(examples),
+        "",
         "---",
         "",
-        "## Examples Needing Review (score < 0.7)",
+        f"## Examples Needing Review (invalid or score < {_metric.PASS_THRESHOLD})",
         "",
     ]
 
@@ -356,7 +409,7 @@ def write_review_report(examples: list[dict]) -> None:
     lines += [
         "---",
         "",
-        "## Approved Examples (score ≥ 0.7)",
+        f"## Approved Examples (valid, score ≥ {_metric.PASS_THRESHOLD})",
         "",
     ]
 
@@ -463,8 +516,8 @@ def main():
 
     print(f"\n{'═' * 60}")
     print(f"  New this run: {len(examples)} examples  (total: {len(all_examples)})")
-    print(f"  Auto-approved (score ≥ 0.7): {auto_approved}")
-    print(f"  Needs review  (score < 0.7): {needs_review}")
+    print(f"  Auto-approved (valid, score ≥ {_metric.PASS_THRESHOLD}): {auto_approved}")
+    print(f"  Needs review  (invalid or below threshold): {needs_review}")
     print(f"\n  Next steps:")
     print(f"  1. Review: trainset/review_report.md")
     print(f"  2. Edit:   trainset/trainset_domain.json")

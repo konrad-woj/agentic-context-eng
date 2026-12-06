@@ -39,8 +39,6 @@ SNAPSHOTS = [
         "date_to":       "2026-01-31",
         "arxiv_from":    "20260120",
         "arxiv_to":      "20260131",
-        "hn_from":       1737331200,
-        "hn_to":         1738367999,
         "jordan_keywords": ["mcp", "linux foundation", "microsoft", "anthropic", "revenue", "governance", "enterprise"],
         "alex_keywords":   ["protocol", "sdk", "open source", "benchmark", "architecture", "inference"],
     },
@@ -51,8 +49,6 @@ SNAPSHOTS = [
         "date_to":       "2026-02-28",
         "arxiv_from":    "20260215",
         "arxiv_to":      "20260228",
-        "hn_from":       1739577600,
-        "hn_to":         1740787199,
         "jordan_keywords": ["enterprise", "coding", "vendor", "adoption", "safety", "report", "revenue"],
         "alex_keywords":   ["swe-bench", "context window", "token", "computer use", "benchmark", "api", "sonnet"],
     },
@@ -63,8 +59,6 @@ SNAPSHOTS = [
         "date_to":       "2026-03-15",
         "arxiv_from":    "20260301",
         "arxiv_to":      "20260315",
-        "hn_from":       1740787200,
-        "hn_to":         1741996799,
         "jordan_keywords": ["gpt-5.4", "human baseline", "agent", "workforce", "standard", "install"],
         "alex_keywords":   ["osworld", "alphaevolve", "compute", "evolutionary", "coding agent", "mcp sdk"],
     },
@@ -255,20 +249,36 @@ def fetch_arxiv(snapshot: dict, max_per_cat: int = 15) -> list[dict]:
 
 # ── Source 2: HackerNews ──────────────────────────────────────────────────────
 
+# HN Algolia: `tags` only accepts item types (story, comment, show_hn, …), not
+# topics — the old tags "ai"/"machine-learning" always returned 0 hits. Topic
+# filtering goes through `query`; each query is a separate relevance search.
+HN_QUERIES   = ["LLM", "AI", "GPT", "Claude", "Gemini", "AI agent"]
+HN_MIN_POINTS = 30
+
+
+def hn_window(snapshot: dict) -> tuple[int, int]:
+    """Unix timestamps for the snapshot window, derived from its dates (inclusive, UTC)."""
+    start = datetime.strptime(snapshot["date_from"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    end   = datetime.strptime(snapshot["date_to"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    return int(start.timestamp()), int(end.timestamp()) + 86399
+
+
 def fetch_hackernews(snapshot: dict, max_results: int = 30) -> list[dict]:
-    """Fetches papers from hackernews API for specified categories and date range."""
+    """Fetches top AI-related HN stories posted within the snapshot window."""
+    ts_from, ts_to = hn_window(snapshot)
     posts = []
 
-    for tag in ["ai", "machine-learning"]:
-        print(f"    HackerNews [{tag}] ...")
+    for query in HN_QUERIES:
+        print(f"    HackerNews [{query}] ...")
         params = {
-            "tags":          tag,
+            "query":          query,
+            "tags":           "story",
             "numericFilters": (
-                f"created_at_i>{snapshot['hn_from']},"
-                f"created_at_i<{snapshot['hn_to']},"
-                f"points>30"
+                f"created_at_i>={ts_from},"
+                f"created_at_i<={ts_to},"
+                f"points>{HN_MIN_POINTS}"
             ),
-            "hitsPerPage":   max_results // 2,
+            "hitsPerPage":    max_results,
             "attributesToRetrieve": "title,url,points,num_comments,created_at,objectID,author",
         }
         try:
@@ -288,10 +298,11 @@ def fetch_hackernews(snapshot: dict, max_results: int = 30) -> list[dict]:
             posts.append({
                 "source":       "hackernews",
                 "hn_id":        hn_id,
+                "query":        query,
                 "url":          hit.get("url") or f"https://news.ycombinator.com/item?id={hn_id}",
-                "title":        hit.get("title", ""),
-                "points":       hit.get("points", 0),
-                "num_comments": hit.get("num_comments", 0),
+                "title":        hit.get("title") or "",
+                "points":       hit.get("points") or 0,
+                "num_comments": hit.get("num_comments") or 0,
                 "author":       hit.get("author", ""),
                 "published":    hit.get("created_at", ""),
             })
@@ -300,11 +311,13 @@ def fetch_hackernews(snapshot: dict, max_results: int = 30) -> list[dict]:
 
     seen, unique = set(), []
     for p in sorted(posts, key=lambda x: x["points"], reverse=True):
-        key = p["title"].lower()[:50]
+        key = p["hn_id"] or p["title"].lower()[:50]
         if key not in seen:
             seen.add(key)
             unique.append(p)
 
+    if not unique:
+        print("    ⚠ HackerNews returned 0 posts — check the API response before continuing")
     print(f"    → {len(unique)} posts")
     return unique[:max_results]
 
