@@ -48,9 +48,15 @@ if _PROVIDER == "ollama":
     _LM_KWARGS     = {"api_base": "http://localhost:11434"}
 elif _PROVIDER == "mlx":
     _DEFAULT_MODEL = "openai/unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"
+    _LM_KWARGS     = {"api_base": "http://localhost:8888/v1"}
+elif _PROVIDER == "gemini-openai":
+    # Gemini's OpenAI-compatible endpoint: the key goes in an Authorization header
+    # instead of the URL, so a proxy or secret store can inject it.
+    _DEFAULT_MODEL = "openai/gemini-3.5-flash"
     _LM_KWARGS     = {
-        "api_base": "http://localhost:8888/v1",
-        "api_key":  os.environ.get("LLM_API_KEY", "fake"),
+        "api_base": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        # Retries ride out the endpoint's transient 503 "high demand" errors.
+        "num_retries": 6,
     }
 else:
     _DEFAULT_MODEL = "gemini/gemini-2.5-flash"
@@ -390,7 +396,7 @@ def main():
     print(f"\nPrompt Optimizer — SIMBA")
     print(f"{'═' * 60}")
 
-    if _PROVIDER in ("ollama", "mlx"):
+    if _PROVIDER in ("ollama", "mlx", "gemini-openai"):
         api_key = os.environ.get("LLM_API_KEY", "fake")
     else:
         api_key = os.environ.get("GEMINI_API_KEY")

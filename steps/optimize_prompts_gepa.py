@@ -195,7 +195,7 @@ def main():
     print(f"\nPrompt Optimizer — GEPA")
     print(f"{'═' * 60}")
 
-    if _PROVIDER in ("ollama", "mlx"):
+    if _PROVIDER in ("ollama", "mlx", "gemini-openai"):
         api_key = os.environ.get("LLM_API_KEY", "fake")
     else:
         api_key = os.environ.get("GEMINI_API_KEY")

@@ -108,12 +108,15 @@ Set `LLM_PROVIDER` in `.env` (copy from `.env.example`).
 | MLX (local)    | `mlx`          | `openai/unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit` | —                   |
 | Ollama (local) | `ollama`       | `ollama/qwen3.6:35b-a3b-q4_K_M`              | —                   |
 | Gemini         | `gemini`       | `gemini/gemini-2.5-flash`                    | `GEMINI_API_KEY`    |
+| Gemini (OpenAI-compatible endpoint) | `gemini-openai` | `openai/gemini-3.5-flash` | `LLM_API_KEY` (a Gemini key) |
 | Anthropic      | `api`          | set `MODEL`, e.g. `anthropic/claude-sonnet-4-20250514` | `ANTHROPIC_API_KEY` |
 | OpenAI         | `api`          | set `MODEL`, e.g. `openai/gpt-4o`            | `OPENAI_API_KEY`    |
 
 Override the default model by setting `MODEL` in `.env`. LiteLLM handles routing.
-`ollama` and `mlx` are the only values with special handling; any other value uses
+`ollama`, `mlx` and `gemini-openai` are the only values with special handling; any other value uses
 `MODEL` as-is (and falls back to `gemini/gemini-2.5-flash` if `MODEL` is unset).
+`gemini-openai` sends the key in an `Authorization` header instead of the URL, so it works
+where the key is injected by a proxy or secret store (e.g. cloud sandboxes).
 
 `optimize-gepa` and `optimize_prompts_textgrad.py` additionally use `REFLECTION_MODEL` for their reflection/gradient-generation step (defaults to a stronger tier of the same provider — e.g. `gemini-2.5-pro` when `LLM_PROVIDER=gemini`). `optimize-gepa` also reads `GEPA_AUTO` (`light`/`medium`/`heavy`, default `light`) as a cost/quality dial.
 

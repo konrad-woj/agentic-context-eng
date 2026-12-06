@@ -50,6 +50,16 @@ elif _PROVIDER == "mlx":
         "api_base": "http://localhost:8888/v1",
         "api_key":  os.environ.get("LLM_API_KEY", "fake"),
     }
+elif _PROVIDER == "gemini-openai":
+    # Gemini's OpenAI-compatible endpoint: the key goes in an Authorization header
+    # instead of the URL, so a proxy or secret store can inject it.
+    _DEFAULT_MODEL = "openai/gemini-3.5-flash"
+    _LLM_KWARGS    = {
+        "api_base": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        # Retries ride out the endpoint's transient 503 "high demand" errors.
+        "num_retries": 6,
+        "api_key":  os.environ.get("LLM_API_KEY", "fake"),
+    }
 else:
     _DEFAULT_MODEL = "gemini/gemini-2.5-pro"
     _LLM_KWARGS    = {}
@@ -373,7 +383,7 @@ def generate_digest(snapshot: dict, persona: str) -> dict:
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
-    if _PROVIDER not in ("ollama", "mlx") and not os.environ.get("GEMINI_API_KEY"):
+    if _PROVIDER not in ("ollama", "mlx", "gemini-openai") and not os.environ.get("GEMINI_API_KEY"):
         raise EnvironmentError(
             "GEMINI_API_KEY not set.\n"
             "  Add it to .env or export it:\n"
