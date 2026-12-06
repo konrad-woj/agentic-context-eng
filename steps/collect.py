@@ -185,7 +185,7 @@ def fetch_arxiv(snapshot: dict, max_per_cat: int = 15) -> list[dict]:
         }
         try:
             resp = requests.get(
-                "http://export.arxiv.org/api/query",
+                "https://export.arxiv.org/api/query",
                 params=params,
                 timeout=30,
             )
