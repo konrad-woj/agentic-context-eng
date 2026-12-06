@@ -32,7 +32,7 @@ import dspy
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from lib.extraction_metric import dspy_example_to_dict, dspy_pred_to_dict, score_against_expected
+from lib.extraction_metric import ceiling_warning, dspy_example_to_dict, dspy_pred_to_dict, score_against_expected
 
 load_dotenv()
 
@@ -75,7 +75,7 @@ class AINewsExtractor(dspy.Signature):
 
     source_type:       str = dspy.OutputField(desc="One of: arxiv | blog | hackernews | other")
     maturity:          str = dspy.OutputField(desc="One of: research | beta | production")
-    benchmark:         str = dspy.OutputField(desc="Known benchmark name or N/A")
+    benchmark:         str = dspy.OutputField(desc="Benchmark or evaluation dataset named in the source, or N/A if none is reported")
     result:            str = dspy.OutputField(desc="Numeric benchmark result or N/A")
     replaces:          str = dspy.OutputField(desc="What this replaces or improves, or N/A")
     github_url:        str = dspy.OutputField(desc="GitHub repo URL if mentioned, or N/A")
@@ -212,6 +212,7 @@ def run_simba(
     ]
     baseline_avg = sum(baseline_scores) / len(baseline_scores)
     print(f"  Baseline score (dev, n=5): {baseline_avg:.3f}")
+    if (w := ceiling_warning(baseline_avg)): print(f"  {w}")
 
     optimized = optimizer.compile(
         program,

@@ -14,7 +14,7 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
+# lib/  — removed from the Python template: this repo's lib/ holds source code
 lib64/
 parts/
 sdist/

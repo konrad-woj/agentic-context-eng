@@ -61,7 +61,7 @@ from textgrad.engine import EngineLM
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from lib.extraction_metric import feedback_text, parse_extraction, score_against_expected
+from lib.extraction_metric import ceiling_warning, feedback_text, parse_extraction, score_against_expected
 
 load_dotenv()
 
@@ -182,7 +182,7 @@ Never hallucinate — only extract what is explicitly stated.
 For each item, produce:
 SOURCE_TYPE: arxiv | blog | hackernews | other
 MATURITY: research | beta | production
-BENCHMARK: known benchmark name or N/A
+BENCHMARK: benchmark or evaluation dataset named in the source, or N/A
 RESULT: numeric benchmark result or N/A
 REPLACES: what this replaces or improves, or N/A
 GITHUB_URL: GitHub repo URL if mentioned, or N/A
@@ -276,6 +276,7 @@ def run_textgrad(
         if baseline_scores else 0.0
     )
     print(f"  Baseline score: {baseline_avg:.3f}")
+    if (w := ceiling_warning(baseline_avg)): print(f"  {w}")
 
     import random
     random.seed(42)

@@ -138,84 +138,58 @@ uv run rate             # human expert rates each card 1–5
 uv run score            # derive ACE playbook entries from ratings
 ```
 
+> ⚠ **DRAFT — no results yet.** Earlier versions of this section contained
+> illustrative numbers (61%→84%, "47 cards", sample playbook entries, a divergence
+> table). They were placeholders, not measurements, and have been removed.
+> Fill every `TODO(results)` below from a real pipeline run before publishing.
+
+### What we learned before optimizing anything
+
+The first run produced a training set that looked perfect: every example was
+approved and the average quality was 0.97. That was the problem. Every example
+had BENCHMARK = N/A, because the metric only accepted ten named benchmarks and
+gave full credit for N/A. The baseline prompt was already at the ceiling, so
+any optimizer would have "won" by noise.
+
+Lesson for anyone comparing prompt optimizers: check label diversity and the
+baseline score *before* you compare. If the baseline is above ~0.9, you are
+measuring noise. We changed the metric to accept any benchmark named in the
+source, score N/A against the reference label, and treat ungrounded values as
+hallucinations — and the review report now flags fields that are N/A in more
+than 80% of examples.
+
 ### What SIMBA found
 
-Before optimization, the domain extractor consistently made two mistakes. It would classify papers as "production" when they were clearly research preprints — confusing "we deployed this internally" with "this is publicly available." And it would populate BENCHMARK with vague descriptions rather than exact names from the allowed list.
+TODO(results): baseline vs optimized score and the dev-set size — from
+`artifacts/prompts/extractor_optimized.json` → `optimization_log`.
 
-After SIMBA ran on 24 approved training examples, the optimized instructions gained a specific rule about the research/beta/production distinction. The key addition, surfaced by SIMBA's self-reflection:
+TODO(results): the most meaningful rule SIMBA added, quoted verbatim — from
+`artifacts/prompts/before_after.md`.
 
-> "Beta requires public API access or public demo; production requires documented external customers or widespread deployment. Internal deployments at the authoring organization do not qualify as production."
-
-This single rule improved maturity classification accuracy from 61% to 84% on the held-out dev set. No manual prompt engineering. SIMBA found it by watching where the baseline agent consistently failed.
+TODO(results): SIMBA vs GEPA vs TextGrad table (score, Δ, cost, wall-clock) —
+from `artifacts/prompts/optimizer_comparison.md`. Report cost and time, not
+only score.
 
 ### What the playbooks look like after three snapshots
 
-This is where the demo gets interesting. Here are real entries from Alex's and Jordan's playbooks after rating 47 cards across three snapshots.
+TODO(results): number of cards rated and per-persona averages — from
+`artifacts/ratings/feedback.json` → `stats_alex`, `stats_jordan`.
 
-**Alex's playbook — top entries by helpful count:**
+TODO(results): two STRATEGY and two PITFALL entries per persona, copied
+verbatim — from `artifacts/playbooks/alex_initial.json` and
+`artifacts/playbooks/jordan_initial.json`.
 
-```json
-{
-  "id": "alex_002",
-  "type": "STRATEGY",
-  "helpful": 9,
-  "harmful": 0,
-  "content": "Cards with BENCHMARK populated and RESULT numeric score
-    consistently score 4–5 for Alex (avg 4.3 vs 2.1 for cards without).
-    Prioritize arXiv papers with ablation studies over blog announcements
-    when both cover the same topic."
-},
-{
-  "id": "alex_005",
-  "type": "PITFALL",
-  "helpful": 0,
-  "harmful": 6,
-  "content": "Blog posts from labs announcing availability in new regions
-    or partnership deals score 1–2 for Alex in all three snapshots.
-    Filter these before generation — they consume token budget without
-    delivering technical signal."
-}
-```
-
-**Jordan's playbook — top entries by helpful count:**
-
-```json
-{
-  "id": "jordan_001",
-  "type": "STRATEGY",
-  "helpful": 9,
-  "harmful": 0,
-  "content": "RATIONALE with explicit time horizon (this quarter / Q2 / 
-    6 months) scores 4–5 for Jordan. Without time horizon, identical
-    content scores 2–3. Always end RATIONALE with when to revisit."
-},
-{
-  "id": "jordan_008",
-  "type": "PITFALL",
-  "helpful": 0,
-  "harmful": 6,
-  "content": "Research papers without named external adopters score 1–2
-    for Jordan regardless of technical quality. Jordan needs evidence
-    of real-world validation. Skip maturity=research items unless they
-    come from a lab with a 6-month track record of shipping."
-}
-```
+TODO(decision): be precise about what produced these playbooks. In the current
+pipeline they are ACE-format entries derived from human ratings by
+`score_feedback.py`; the ACE Generator/Reflector/Curator loop is not run.
+Either run the real ACE loop for a few sessions or describe this as
+"ACE-style playbooks from human feedback".
 
 ### The divergence in one number
 
-The most telling metric: the five cards with the highest divergence between Alex and Jordan's ratings.
-
-| Title | Alex | Jordan | Diff |
-|---|---|---|---|
-| AlphaEvolve: Coding Agents + Evolutionary Algorithms | 5 | 2 | 3 |
-| MCP crosses 97M installs, joins Linux Foundation | 2 | 5 | 3 |
-| Claude Sonnet 4.6 — 1M token context window beta | 4 | 4 | 0 |
-| GPT-5.4 beats human baseline on OSWorld | 5 | 3 | 2 |
-| Anthropic internal safety report, 53 pages | 2 | 5 | 3 |
-
-AlphaEvolve is technically fascinating — evolutionary algorithms applied to coding agents, recoverable compute improvements. Alex rates it 5. Jordan rates it 2 — no production path, no adoption story, no time horizon for when this becomes relevant. The Anthropic safety report is the opposite: Jordan needs to know that their AI vendor is thinking seriously about alignment. Alex sees a 53-page document with no benchmarks and no code.
-
-A shared digest would serve neither well. A static skill could perhaps serve one. Only a per-user playbook serves both.
+TODO(results): the five cards with the largest Alex-vs-Jordan rating gap —
+from `artifacts/ratings/feedback.json` → `most_divergent_cards`. Explain the
+top two in one paragraph each.
 
 ---
 
