@@ -32,7 +32,9 @@ import dspy
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from lib.extraction_metric import ceiling_warning, dspy_example_to_dict, dspy_pred_to_dict, score_against_expected
+from lib.extraction_metric import (
+    ceiling_warning, dspy_example_to_dict, dspy_pred_to_dict, grounding_source, score_against_expected,
+)
 
 load_dotenv()
 
@@ -109,7 +111,7 @@ def extraction_metric(example: dspy.Example, prediction, trace=None) -> float:
     """Factual quality metric for the extraction. See lib/extraction_metric.py."""
     pred = dspy_pred_to_dict(prediction)
     exp  = dspy_example_to_dict(example)
-    return score_against_expected(pred, exp, example.content)["score"]
+    return score_against_expected(pred, exp, grounding_source(example.title, example.content))["score"]
 
 
 # ── Load trainset ─────────────────────────────────────────────────────────────
