@@ -80,6 +80,16 @@ elif _PROVIDER == "mlx":
         "api_base": "http://localhost:8888/v1",
         "api_key":  os.environ.get("LLM_API_KEY", "fake"),
     }
+elif _PROVIDER == "gemini-openai":
+    # Gemini's OpenAI-compatible endpoint: the key goes in an Authorization header
+    # instead of the URL, so a proxy or secret store can inject it.
+    _DEFAULT_MODEL = "openai/gemini-3.5-flash"
+    _LM_KWARGS     = {
+        "api_base": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        # Retries ride out the endpoint's transient 503 "high demand" errors.
+        "num_retries": 6,
+        "api_key":  os.environ.get("LLM_API_KEY", "fake"),
+    }
 else:
     _DEFAULT_MODEL = "gemini/gemini-2.5-flash"
     _LM_KWARGS     = {}
@@ -438,7 +448,7 @@ def load_trainset() -> tuple[list[dict], list[dict]]:
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
-    if _PROVIDER in ("ollama", "mlx"):
+    if _PROVIDER in ("ollama", "mlx", "gemini-openai"):
         api_key = os.environ.get("LLM_API_KEY", "fake")
     else:
         api_key = os.environ.get("GEMINI_API_KEY")
