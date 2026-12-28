@@ -30,6 +30,8 @@ These hold for every phase, so results can't be tuned toward a conclusion:
 - Every arm runs on the same items with the same text. Every run is reported,
   including bad ones.
 - The item text the models see is checked against the collected source.
+- Nothing tuned on the old model-labeled trainset (optimized prompts,
+  demos) is reused: 7 of the 72 candidates also appear in it.
 
 ## Phase 0 — Agree the label definition
 

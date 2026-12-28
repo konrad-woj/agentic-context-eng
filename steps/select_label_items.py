@@ -13,10 +13,13 @@ Output:
   artifacts/labeling/items.json
 """
 
+import hashlib
 import json
 import random
 import re
 from pathlib import Path
+
+from steps.collect import as_utc, parse_dt
 
 ROOT       = Path(__file__).parent.parent
 DATA_DIR   = ROOT / "artifacts" / "data"
@@ -25,6 +28,12 @@ OUT_PATH   = ROOT / "artifacts" / "labeling" / "items.json"
 PER_SNAPSHOT_AND_SOURCE = 8   # 3 snapshots × 3 source types × 8 = 72 candidates for ~60 labels
 MIN_CONTENT_CHARS       = 200
 SEED                    = 42
+
+BLOG_NAMES = {
+    "blog_openai":      "OpenAI blog",
+    "blog_huggingface": "Hugging Face blog",
+    "blog_deepmind":    "Google DeepMind blog",
+}
 
 _AI_PATTERN = re.compile(
     r"\bAI\b|\bLLMs?\b|language models?|machine learning|deep learning|neural|"
@@ -39,6 +48,11 @@ def is_about_ai(title: str, content: str) -> bool:
     return bool(_AI_PATTERN.search(title)) or len(_AI_PATTERN.findall(content[:1500])) >= 2
 
 
+def item_key(item_id: str) -> str:
+    """Short id safe for storage paths; item ids contain ':' and '/'."""
+    return hashlib.sha1(item_id.encode()).hexdigest()[:12]
+
+
 def snapshot_items(snapshot: dict) -> list[dict]:
     snapshot_id = snapshot["snapshot_id"]
     items = []
@@ -46,7 +60,7 @@ def snapshot_items(snapshot: dict) -> list[dict]:
         items.append({
             "id":          f"arxiv:{paper['arxiv_id']}",
             "source_type": "arxiv",
-            "source":      f"arXiv [{paper['category']}]",
+            "source":      f"arXiv {paper['category']}",
             "title":       paper["title"],
             "date":        paper["published"][:10],
             "content":     paper["abstract"],
@@ -55,21 +69,21 @@ def snapshot_items(snapshot: dict) -> list[dict]:
         items.append({
             "id":          f"blog:{post['url']}",
             "source_type": "blog",
-            "source":      post["source"],
+            "source":      BLOG_NAMES.get(post["source"], post["source"]),
             "title":       post["title"],
-            "date":        post["published"],
+            "date":        as_utc(parse_dt(post["published"])).date().isoformat(),
             "content":     post["summary"],
         })
     for post in snapshot["hn"]:
         items.append({
             "id":          f"hn:{post['hn_id']}",
             "source_type": "hackernews",
-            "source":      f"HackerNews [{post['points']} pts]",
+            "source":      "HackerNews",
             "title":       post["title"],
             "date":        post["published"][:10],
             "content":     post.get("summary", ""),
         })
-    return [item | {"snapshot_id": snapshot_id} for item in items]
+    return [item | {"key": item_key(item["id"]), "snapshot_id": snapshot_id} for item in items]
 
 
 def select(items: list[dict], per_group: int, rng: random.Random) -> list[dict]:
