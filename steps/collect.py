@@ -86,6 +86,10 @@ def clamp(text: str, max_chars: int = 600) -> str:
     return text[:max_chars] + "..." if len(text) > max_chars else text
 
 
+class ReaderAuthError(RuntimeError):
+    """The reader API rejected our credentials (or their absence)."""
+
+
 def fetch_article(url: str, timeout: int = 20) -> str:
     """Fetch full article text via Jina reader (handles JS-rendered pages)."""
     try:
@@ -95,7 +99,15 @@ def fetch_article(url: str, timeout: int = 20) -> str:
             headers={"User-Agent": "Mozilla/5.0"},
         )
         resp.raise_for_status()
-    except requests.RequestException:
+    except requests.RequestException as error:
+        status = getattr(error.response, "status_code", None)
+        if status in (401, 403):
+            # Every later call fails the same way; stop instead of saving empty snapshots.
+            raise ReaderAuthError(
+                f"Reader API refused the request ({status}). Set a Jina API key "
+                "(Authorization: Bearer) for r.jina.ai and re-run."
+            ) from error
+        print(f"      ✗ reader {status or type(error).__name__}: {url[:70]}")
         return ""
 
     text = resp.text

@@ -92,3 +92,16 @@ def test_article_text_drops_self_posts_and_empty_pages(monkeypatch):
     kept = collect.attach_article_text(posts)
 
     assert [p["url"] for p in kept] == ["https://example.com/ok"]
+
+
+def test_reader_auth_failure_stops_the_run(monkeypatch):
+    class Resp:
+        status_code = 401
+
+        def raise_for_status(self):
+            raise collect.requests.HTTPError(response=self)
+
+    monkeypatch.setattr(collect.requests, "get", lambda url, timeout, headers: Resp())
+
+    with pytest.raises(collect.ReaderAuthError):
+        collect.fetch_article("https://example.com/post")
