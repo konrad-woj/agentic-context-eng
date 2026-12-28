@@ -94,14 +94,27 @@ def test_article_text_drops_self_posts_and_empty_pages(monkeypatch):
     assert [p["url"] for p in kept] == ["https://example.com/ok"]
 
 
-def test_reader_auth_failure_stops_the_run(monkeypatch):
-    class Resp:
-        status_code = 401
 
-        def raise_for_status(self):
+class _Page:
+    def __init__(self, status: int, text: str = ""):
+        self.status_code, self.text, self.url = status, text, "https://example.com/post"
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
             raise collect.requests.HTTPError(response=self)
 
-    monkeypatch.setattr(collect.requests, "get", lambda url, timeout, headers: Resp())
 
-    with pytest.raises(collect.ReaderAuthError):
-        collect.fetch_article("https://example.com/post")
+def test_fetch_article_returns_empty_on_http_error(monkeypatch):
+    monkeypatch.setattr(collect.requests, "get", lambda url, timeout, headers: _Page(403))
+    assert collect.fetch_article("https://example.com/post") == ""
+
+
+def test_fetch_article_keeps_code_links_past_the_cap(monkeypatch):
+    body = "word " * 2000 + "Code: https://github.com/acme/tool"
+    monkeypatch.setattr(collect.requests, "get", lambda url, timeout, headers: _Page(200, "<html></html>"))
+    monkeypatch.setattr(collect.trafilatura, "extract", lambda html, **kwargs: body)
+
+    text = collect.fetch_article("https://example.com/post")
+
+    assert text.endswith("Links: https://github.com/acme/tool")
+    assert len(text) < collect.ARTICLE_MAX_CHARS + 100

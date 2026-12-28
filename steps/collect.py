@@ -10,8 +10,8 @@ windows ("snapshots"):
 
 arXiv is queried one day at a time so every day of a window is represented.
 HackerNews stories carry the linked article's text; link-only stories and
-self-posts are dropped. Blog posts carry the article text (capped at 3000
-characters).
+self-posts are dropped. Blog posts carry the article text. Article text is
+fetched directly and extracted with trafilatura, capped at 3000 characters.
 
 All snapshots are fetched in one run, after the fact, so they describe each
 window as the sources show it today; they are not live captures.
@@ -32,10 +32,11 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).parent.parent
-
 import feedparser
 import requests
+import trafilatura
+
+ROOT = Path(__file__).parent.parent
 
 # ── Snapshot configuration ────────────────────────────────────────────────────
 
@@ -86,42 +87,37 @@ def clamp(text: str, max_chars: int = 600) -> str:
     return text[:max_chars] + "..." if len(text) > max_chars else text
 
 
-class ReaderAuthError(RuntimeError):
-    """The reader API rejected our credentials (or their absence)."""
+ARTICLE_MAX_CHARS = 3000
+_CODE_LINK_RE = re.compile(r"https?://(?:github\.com|huggingface\.co)/[\w\-.]+/[\w\-.]+")
 
 
 def fetch_article(url: str, timeout: int = 20) -> str:
-    """Fetch full article text via Jina reader (handles JS-rendered pages)."""
+    """Fetch a page and return its main text, capped, with code links kept.
+
+    The text is the page's article body as extracted by trafilatura (Markdown,
+    links inline). GitHub / Hugging Face links found anywhere in it are listed
+    after the cap, so a link near the end of a long post is not lost.
+    Returns "" when the page can't be fetched or has no extractable text.
+
+    Example:
+        fetch_article("https://openai.com/index/taisei/")
+        # "# Taisei Corporation shapes the next generation of talent with AI\n\n..."
+    """
     try:
-        resp = requests.get(
-            "https://r.jina.ai/" + url,
-            timeout=timeout,
-            headers={"User-Agent": "Mozilla/5.0"},
-        )
+        resp = requests.get(url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0"})
         resp.raise_for_status()
     except requests.RequestException as error:
         status = getattr(error.response, "status_code", None)
-        if status in (401, 403):
-            # Every later call fails the same way; stop instead of saving empty snapshots.
-            raise ReaderAuthError(
-                f"Reader API refused the request ({status}). Set a Jina API key "
-                "(Authorization: Bearer) for r.jina.ai and re-run."
-            ) from error
-        print(f"      ✗ reader {status or type(error).__name__}: {url[:70]}")
+        print(f"      ✗ fetch {status or type(error).__name__}: {url[:70]}")
         return ""
 
-    text = resp.text
+    text = trafilatura.extract(resp.text, output_format="markdown", include_links=True, url=resp.url) or ""
+    if not text:
+        return ""
 
-    # Append any GitHub / HuggingFace links found in the markdown
-    links = re.findall(
-        r'https?://(?:github\.com|huggingface\.co)/[\w\-\.]+/[\w\-\.]+',
-        text,
-    )
-    unique_links = list(dict.fromkeys(links))
-    if unique_links:
-        text += "\n\nLinks: " + "  ".join(unique_links[:10])
-
-    return text
+    code_links = list(dict.fromkeys(_CODE_LINK_RE.findall(text)))[:10]
+    body = clamp(text, ARTICLE_MAX_CHARS)
+    return body + ("\n\nLinks: " + "  ".join(code_links) if code_links else "")
 
 
 def strip_html(text: str) -> str:
@@ -372,9 +368,9 @@ def attach_article_text(posts: list[dict]) -> list[dict]:
         if "news.ycombinator.com" in post["url"]:
             continue
         text = fetch_article(post["url"])
-        time.sleep(3)   # reader API rate limit
+        time.sleep(1)
         if text:
-            kept.append(post | {"summary": clamp(text, 3000)})
+            kept.append(post | {"summary": text})
     return kept
 
 
@@ -409,7 +405,7 @@ def fetch_rss(snapshot: dict, max_per_feed: int = 8) -> list[dict]:
                 "source":    f"blog_{source}",
                 "url":       url,
                 "title":     entry.get("title", "").strip(),
-                "summary":   clamp(content, 3000),
+                "summary":   content,
                 "published": pub,
                 "tags":      [t.get("term", "") for t in entry.get("tags", [])],
             })

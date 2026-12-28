@@ -2,7 +2,7 @@
 Check that labeling items still match their original sources.
 
 Re-fetches a seeded random sample of items from where they came from (arXiv
-API by id, article pages via the reader) and compares the text we store with
+API by id, article pages fetched directly) and compares the text we store with
 what the source serves now. Low similarity means the stored text drifted or
 was altered; it is reported, never fixed silently.
 
@@ -27,7 +27,7 @@ import requests
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
-from steps.collect import clamp, fetch_article  # noqa: E402
+from steps.collect import fetch_article  # noqa: E402
 
 ITEMS_PATH = ROOT / "artifacts" / "labeling" / "items.json"
 DATA_DIR   = ROOT / "artifacts" / "data"
@@ -58,7 +58,7 @@ def source_urls() -> dict[str, str]:
 def current_text(item: dict, urls: dict[str, str]) -> str:
     if item["source_type"] == "arxiv":
         return current_arxiv_abstract(item["id"].removeprefix("arxiv:"))
-    return clamp(fetch_article(urls[item["id"]]), 3000)
+    return fetch_article(urls[item["id"]])
 
 
 def main() -> None:
