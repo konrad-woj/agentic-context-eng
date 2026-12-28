@@ -10,8 +10,13 @@ windows ("snapshots"):
 
 arXiv is queried one day at a time so every day of a window is represented.
 HackerNews stories carry the linked article's text; link-only stories and
-self-posts are dropped. Blog posts carry the article text. Article text is
-fetched directly and extracted with trafilatura, capped at 3000 characters.
+self-posts are dropped. Article text is fetched directly and extracted with
+trafilatura (GitHub pages via raw.githubusercontent.com), capped at 3000
+characters.
+
+Lab feeds keep only their latest posts, so blog entries also come from the
+April 2026 collection in backup/data (title, URL, date); their text is
+fetched again like any other article.
 
 All snapshots are fetched in one run, after the fact, so they describe each
 window as the sources show it today; they are not live captures.
@@ -69,6 +74,8 @@ SNAPSHOTS = [
 
 # ── RSS feeds ─────────────────────────────────────────────────────────────────
 
+FEED_ARCHIVE_DIR = ROOT / "backup" / "data"
+
 RSS_FEEDS = {
     "anthropic":   "https://www.anthropic.com/news/rss.xml",
     "openai":      "https://openai.com/blog/rss.xml",
@@ -91,11 +98,29 @@ ARTICLE_MAX_CHARS = 3000
 _CODE_LINK_RE = re.compile(r"https?://(?:github\.com|huggingface\.co)/[\w\-.]+/[\w\-.]+")
 
 
+_GITHUB_PAGE_RE = re.compile(r"^https?://github\.com/([\w.-]+)/([\w.-]+)(?:/blob/([^/]+)/(.+))?/?$")
+
+
+def github_raw_url(url: str) -> str | None:
+    """raw.githubusercontent.com URL for a GitHub repo (its README) or a file page; None otherwise.
+
+    Example:
+        github_raw_url("https://github.com/acme/tool")
+        # "https://raw.githubusercontent.com/acme/tool/HEAD/README.md"
+    """
+    match = _GITHUB_PAGE_RE.match(url)
+    if not match:
+        return None
+    owner, repo, ref, path = match.groups()
+    return f"https://raw.githubusercontent.com/{owner}/{repo}/{ref or 'HEAD'}/{path or 'README.md'}"
+
+
 def fetch_article(url: str, timeout: int = 20) -> str:
     """Fetch a page and return its main text, capped, with code links kept.
 
     The text is the page's article body as extracted by trafilatura (Markdown,
-    links inline). GitHub / Hugging Face links found anywhere in it are listed
+    links inline). GitHub repo and file pages are read from
+    raw.githubusercontent.com instead (the README for a repo). GitHub / Hugging Face links found anywhere in it are listed
     after the cap, so a link near the end of a long post is not lost.
     Returns "" when the page can't be fetched or has no extractable text.
 
@@ -103,15 +128,22 @@ def fetch_article(url: str, timeout: int = 20) -> str:
         fetch_article("https://openai.com/index/taisei/")
         # "# Taisei Corporation shapes the next generation of talent with AI\n\n..."
     """
+    raw_url = github_raw_url(url)
     try:
-        resp = requests.get(url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0"})
+        resp = requests.get(raw_url or url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0"})
         resp.raise_for_status()
     except requests.RequestException as error:
         status = getattr(error.response, "status_code", None)
         print(f"      ✗ fetch {status or type(error).__name__}: {url[:70]}")
         return ""
 
-    text = trafilatura.extract(resp.text, output_format="markdown", include_links=True, url=resp.url) or ""
+    if raw_url:
+        # A raw file is already plain text; name the repository, since its own URL rarely appears in it.
+        owner, repo = _GITHUB_PAGE_RE.match(url).groups()[:2]
+        readme = re.sub(r"\n\s*\n+", "\n\n", re.sub(r"<[^>]+>", "", resp.text)).strip()
+        text = f"Repository: https://github.com/{owner}/{repo}\n\n{readme}"
+    else:
+        text = trafilatura.extract(resp.text, output_format="markdown", include_links=True, url=resp.url) or ""
     if not text:
         return ""
 
@@ -146,16 +178,22 @@ def parse_dt(date_str: str) -> datetime | None:
     return None
 
 
+def as_utc(dt: datetime | None) -> datetime:
+    """Timezone-aware datetime; naive values are taken as UTC, None as the earliest time."""
+    if dt is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
 def in_window(date_str: str, date_from: str, date_to: str) -> bool:
-    """Check if a date string falls within the specified date range."""
+    """Whether a date falls in [date_from, date_to], both days included."""
     dt = parse_dt(date_str)
     if not dt:
         return False
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+    dt = as_utc(dt)
     d_from = datetime.strptime(date_from, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    d_to   = datetime.strptime(date_to,   "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    return d_from <= dt <= d_to
+    d_end  = datetime.strptime(date_to,   "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(days=1)
+    return d_from <= dt < d_end
 
 
 def score_relevance(
@@ -376,47 +414,63 @@ def attach_article_text(posts: list[dict]) -> list[dict]:
 
 # ── Source 3: RSS ─────────────────────────────────────────────────────────────
 
+def feed_entries(feed_url: str) -> list[dict]:
+    try:
+        feed = feedparser.parse(feed_url)
+    except Exception as e:
+        print(f"      ✗ {e}")
+        return []
+    return [
+        {
+            "url":       entry.get("link", ""),
+            "title":     entry.get("title", "").strip(),
+            "published": entry.get("published", entry.get("updated", "")),
+            "tags":      [t.get("term", "") for t in entry.get("tags", [])],
+        }
+        for entry in feed.entries
+    ]
+
+
+def archived_entries(snapshot: dict, source: str) -> list[dict]:
+    """Feed entries recorded by the April 2026 collection, for posts the live feed no longer lists.
+
+    Feeds keep only their latest posts, so a feed read today may not reach back
+    to the window. Only the entry metadata is reused; the text is fetched again.
+    """
+    path = FEED_ARCHIVE_DIR / f"snapshot_{snapshot['id']}.json"
+    if not path.exists():
+        return []
+    posts = json.loads(path.read_text())["rss"]
+    return [
+        {key: post[key] for key in ("url", "title", "published", "tags")}
+        for post in posts
+        if post["source"] == f"blog_{source}"
+    ]
+
+
 def fetch_rss(snapshot: dict, max_per_feed: int = 8) -> list[dict]:
-    """For snapshots within the last 3 months RSS is complete. feedparser handles all major formats (RSS 2.0, Atom)."""
     posts = []
 
     for source, feed_url in RSS_FEEDS.items():
         print(f"    RSS [{source}] ...")
-        try:
-            feed = feedparser.parse(feed_url)
-        except Exception as e:
-            print(f"      ✗ {e}")
-            continue
+        live = feed_entries(feed_url)
+        archived = archived_entries(snapshot, source)
+        entries = list({entry["url"]: entry for entry in archived + live if entry["url"]}.values())
+        in_snapshot = [e for e in entries if in_window(e["published"], snapshot["date_from"], snapshot["date_to"])]
+        in_snapshot.sort(key=lambda e: as_utc(parse_dt(e["published"])), reverse=True)
+        print(f"      {len(live)} live + {len(archived)} archived entries, {len(in_snapshot)} in window")
 
         count = 0
-        for entry in feed.entries:
-            pub = entry.get("published", entry.get("updated", ""))
-            if not in_window(pub, snapshot["date_from"], snapshot["date_to"]):
-                continue
-
-            url = entry.get("link", "")
-            content = fetch_article(url) if url else ""
-
+        for entry in in_snapshot:
+            content = fetch_article(entry["url"])
+            time.sleep(1)
             if not content:
-                print(f"      ✗ empty content — skipping {entry.get('title', '')[:50]}")
+                print(f"      ✗ empty content — skipping {entry['title'][:50]}")
                 continue
-
-            posts.append({
-                "source":    f"blog_{source}",
-                "url":       url,
-                "title":     entry.get("title", "").strip(),
-                "summary":   content,
-                "published": pub,
-                "tags":      [t.get("term", "") for t in entry.get("tags", [])],
-            })
-
+            posts.append({"source": f"blog_{source}", "summary": content} | entry)
             count += 1
             if count >= max_per_feed:
                 break
-
-            time.sleep(1)
-
-        time.sleep(0.5)
 
     print(f"    → {len(posts)} RSS posts")
     return posts

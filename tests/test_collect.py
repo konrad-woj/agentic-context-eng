@@ -118,3 +118,30 @@ def test_fetch_article_keeps_code_links_past_the_cap(monkeypatch):
 
     assert text.endswith("Links: https://github.com/acme/tool")
     assert len(text) < collect.ARTICLE_MAX_CHARS + 100
+
+
+def test_github_pages_map_to_raw_files():
+    assert collect.github_raw_url("https://github.com/acme/tool") == "https://raw.githubusercontent.com/acme/tool/HEAD/README.md"
+    assert collect.github_raw_url("https://github.com/acme/tool/blob/main/docs/AI.md") == "https://raw.githubusercontent.com/acme/tool/main/docs/AI.md"
+    assert collect.github_raw_url("https://example.com/acme/tool") is None
+
+
+def test_window_includes_its_last_day():
+    assert collect.in_window("Sat, 31 Jan 2026 18:00:00 GMT", "2026-01-20", "2026-01-31")
+    assert not collect.in_window("2026-02-01T00:00:00Z", "2026-01-20", "2026-01-31")
+
+
+def test_rss_merges_archived_entries_and_refetches_their_text(monkeypatch):
+    snapshot = {"id": "A_jan2026", "date_from": "2026-01-20", "date_to": "2026-01-31"}
+    archived = {"url": "https://lab.example/old", "title": "Old", "published": "2026-01-25T10:00:00Z", "tags": []}
+    live = {"url": "https://lab.example/new", "title": "New", "published": "Fri, 30 Jan 2026 10:00:00 GMT", "tags": []}
+    monkeypatch.setattr(collect, "RSS_FEEDS", {"lab": "feed"})
+    monkeypatch.setattr(collect, "feed_entries", lambda url: [live, archived])
+    monkeypatch.setattr(collect, "archived_entries", lambda snapshot, source: [archived])
+    monkeypatch.setattr(collect, "fetch_article", lambda url: f"text of {url}")
+    monkeypatch.setattr(collect.time, "sleep", lambda seconds: None)
+
+    posts = collect.fetch_rss(snapshot)
+
+    assert [p["title"] for p in posts] == ["New", "Old"]
+    assert posts[1]["summary"] == "text of https://lab.example/old"
