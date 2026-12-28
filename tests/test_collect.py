@@ -98,6 +98,7 @@ def test_article_text_drops_self_posts_and_empty_pages(monkeypatch):
 class _Page:
     def __init__(self, status: int, text: str = ""):
         self.status_code, self.text, self.url = status, text, "https://example.com/post"
+        self.content = text.encode()
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -145,3 +146,12 @@ def test_rss_merges_archived_entries_and_refetches_their_text(monkeypatch):
 
     assert [p["title"] for p in posts] == ["New", "Old"]
     assert posts[1]["summary"] == "text of https://lab.example/old"
+
+
+def test_fetch_article_uses_the_charset_the_page_declares(monkeypatch):
+    html = '<html><head><meta charset="utf-8"></head><body><article><p>' + "Proton’s “AI” offering. " * 20 + "</p></article></body></html>"
+    page = _Page(200)
+    page.content, page.text = html.encode("utf-8"), html.encode("utf-8").decode("latin-1")
+    monkeypatch.setattr(collect.requests, "get", lambda url, timeout, headers: page)
+
+    assert "Proton’s “AI” offering." in collect.fetch_article("https://example.com/post")

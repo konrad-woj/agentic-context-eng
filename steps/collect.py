@@ -143,7 +143,9 @@ def fetch_article(url: str, timeout: int = 20) -> str:
         readme = re.sub(r"\n\s*\n+", "\n\n", re.sub(r"<[^>]+>", "", resp.text)).strip()
         text = f"Repository: https://github.com/{owner}/{repo}\n\n{readme}"
     else:
-        text = trafilatura.extract(resp.text, output_format="markdown", include_links=True, url=resp.url) or ""
+        # Bytes, not resp.text: requests assumes Latin-1 when the header names no charset,
+        # while trafilatura reads the charset the page itself declares.
+        text = trafilatura.extract(resp.content, output_format="markdown", include_links=True, url=resp.url) or ""
     if not text:
         return ""
 
