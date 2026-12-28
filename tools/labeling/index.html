@@ -19,6 +19,7 @@ claude-header{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px
 claude-header .name{font-weight:600;margin-inline-end:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 claude-header button{height:28px;border:0;border-radius:6px;background:transparent;padding:0 8px}
 claude-header button:hover{background:var(--field)}
+@media(max-width:600px){claude-header{flex-wrap:wrap;height:auto;padding:6px 8px;row-gap:2px}claude-header .name{display:none}#progress{flex-basis:100%;font-size:13px}claude-header button{white-space:nowrap}}
 #progress{color:var(--mute);white-space:nowrap}
 #bar{height:4px;background:var(--line)}#bar div{height:100%;background:var(--accent);width:0}
 main{display:grid;grid-template-columns:minmax(0,1fr);max-width:1240px;margin:0 auto}
