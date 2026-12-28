@@ -13,6 +13,24 @@ Earlier pipeline results (gen-trainset labels, any optimizer scores) are not
 reused: the labels were the model's own drafts, and the metric gave free
 points.
 
+## Integrity rules
+
+These hold for every phase, so results can't be tuned toward a conclusion:
+
+- Item selection is a seeded random sample, stratified only by snapshot and
+  source type. No preference for items with numbers or any other property
+  that would favour a method.
+- Filters (AI-related, minimum text length) are fixed in code before any
+  labels or model outputs exist, and are not changed after seeing results.
+- The labeler sees only the source text: no model output, no pre-filled
+  fields.
+- The train/test split is drawn once, with a fixed seed, after labeling and
+  before any model is run. Test items are never used for prompts, few-shot
+  demos, optimizer validation or choosing between runs.
+- Every arm runs on the same items with the same text. Every run is reported,
+  including bad ones.
+- The item text the models see is checked against the collected source.
+
 ## Phase 0 — Agree the label definition
 
 - [ ] `docs/labeling_guide.md`: 3 scored fields (MATURITY with `not_tech`,

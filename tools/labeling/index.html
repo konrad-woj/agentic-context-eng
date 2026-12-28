@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>News item labeling</title>
+<meta name="claude:search" content="A labeling tool for AI news items. One item at a time: read the source text on the left, then record its maturity, any benchmark results and its GitHub link on the right, and save. Works like an annotation or data-labeling queue with progress, skip and next-unlabeled controls.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#111,#f2ece9);--mute:light-dark(#5c5c5c,#b3a9a4);--line:light-dark(#d9d9d9,#3a2f2b);--field:light-dark(#f6f6f6,#1d1613);--accent:#ff4a1c;--accent-ink:#fff;--ok:light-dark(#11733a,#5fd38d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+claude-header{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border-bottom:1px solid var(--line);font-size:14px;position:sticky;top:0;background:var(--bg);z-index:5}
+claude-header .name{font-weight:600;margin-inline-end:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+claude-header button{height:28px;border:0;border-radius:6px;background:transparent;padding:0 8px}
+claude-header button:hover{background:var(--field)}
+#progress{color:var(--mute);white-space:nowrap}
+#bar{height:4px;background:var(--line)}#bar div{height:100%;background:var(--accent);width:0}
+main{display:grid;grid-template-columns:minmax(0,1fr);max-width:1240px;margin:0 auto}
+@media(min-width:900px){main{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);height:calc(100vh - 40px)}main>section{overflow-y:auto}}
+#source{padding:24px 16px 32px;border-bottom:1px solid var(--line)}
+@media(min-width:900px){#source{padding:28px 32px 48px;border-bottom:0;border-inline-end:1px solid var(--line)}}
+#meta{font-size:14px;color:var(--mute);display:flex;flex-wrap:wrap;gap:4px 14px}
+#meta b{color:var(--accent);font-weight:600}
+h1{font:800 34px/1.05 "Sofia Sans Condensed",sans-serif;margin:10px 0 18px}
+#content{white-space:pre-wrap;overflow-wrap:anywhere;max-width:70ch;font-size:16px}
+#form{padding:24px 16px 48px;display:grid;gap:22px;align-content:start}
+@media(min-width:900px){#form{padding:28px 32px 48px}}
+fieldset{border:0;margin:0;padding:0;display:grid;gap:8px}
+legend{font-weight:600;margin-bottom:6px;padding:0}
+legend small{font-weight:400;color:var(--mute);margin-inline-start:6px}
+.choice{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;align-items:start;padding:10px 12px;border:2px solid var(--line);border-radius:8px;cursor:pointer}
+.choice:has(input:checked){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.choice input{margin:4px 0 0;accent-color:var(--accent);width:18px;height:18px}
+.choice span{font-weight:600}.choice small{grid-column:2;color:var(--mute);font-size:14px;line-height:1.4}
+.row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) 44px;gap:8px}
+input[type=text],textarea,select{width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--field);font-size:16px}
+textarea{min-height:64px;resize:vertical}
+.ghost{min-height:44px;border:1px dashed var(--line);border-radius:6px;background:transparent;padding:0 14px;justify-self:start}
+.icon{min-height:44px;border:1px solid var(--line);border-radius:6px;background:transparent;font-size:20px;line-height:1}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{min-height:32px;border:1px solid var(--line);border-radius:16px;background:transparent;padding:0 10px;font-size:14px;overflow-wrap:anywhere;text-align:start}
+.hint{font-size:14px;color:var(--mute);margin:0}
+.actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;position:sticky;bottom:0;background:var(--bg);padding:12px 0;border-top:1px solid var(--line)}
+.primary{min-height:44px;border:0;border-radius:6px;background:var(--accent);color:var(--accent-ink);font-weight:600;padding:0 20px}
+.secondary{min-height:44px;border:1px solid var(--line);border-radius:6px;background:transparent;padding:0 14px}
+#skipReason{width:auto;min-width:0}
+#status{font-size:14px;color:var(--mute);flex-basis:100%}
+#status.ok{color:var(--ok)}#status.err{color:var(--accent)}
+#banner{display:none;margin:0;padding:10px 16px;background:var(--accent);color:var(--accent-ink);font-size:14px}
+details{border-top:1px solid var(--line);padding-top:14px}
+summary{cursor:pointer;font-weight:600}
+details ul{padding-inline-start:20px;margin:8px 0 0;font-size:14px}
+#selbar{position:fixed;display:none;gap:4px;padding:4px;background:var(--ink);border-radius:8px;z-index:10}
+#selbar button{min-height:36px;border:0;border-radius:6px;background:transparent;color:var(--bg);padding:0 10px;font-size:14px;font-weight:600}
+#selbar button:hover{background:var(--accent)}
+.badge{display:inline-block;font-size:12px;font-weight:600;padding:1px 8px;border-radius:10px;border:1px solid currentColor;margin-inline-start:8px;vertical-align:middle}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<claude-header>
+  <span class="name">Labeling · AI news extraction</span>
+  <span id="progress">Loading items…</span>
+  <button id="prev" title="Previous item (Alt+←)">‹ Prev</button>
+  <button id="next" title="Next item (Alt+→)">Next ›</button>
+  <button id="nextOpen" title="Jump to the next item with no label">Next unlabeled</button>
+</claude-header>
+<div id="bar"><div></div></div>
+<p id="banner" role="status"></p>
+<main>
+  <section id="source" aria-label="Source text">
+    <div id="meta"></div>
+    <h1 id="title">Loading…</h1>
+    <div id="content"></div>
+  </section>
+  <section id="form" aria-label="Label">
+    <fieldset id="maturity">
+      <legend>Maturity <small>keys 1–4</small></legend>
+      <label class="choice"><input type="radio" name="maturity" value="research" id="m-research"><span>1 · research</span><small>Paper, prototype, experiment, benchmark or evaluation study. Code on GitHub alone is still research.</small></label>
+      <label class="choice"><input type="radio" name="maturity" value="beta" id="m-beta"><span>2 · beta</span><small>Usable now by outsiders, but labelled preview, beta, experimental, early access, waitlist or limited rollout.</small></label>
+      <label class="choice"><input type="radio" name="maturity" value="production" id="m-production"><span>3 · production</span><small>Generally available with no preview label, or deployed by a named organisation.</small></label>
+      <label class="choice"><input type="radio" name="maturity" value="not_tech" id="m-not_tech"><span>4 · not_tech</span><small>No specific technology: grants, partnerships, policy, funding, hiring, events, opinion, discussion.</small></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Results <small>named benchmark + the work's own number</small></legend>
+      <div id="results"></div>
+      <button type="button" class="ghost" id="addResult">+ Add result</button>
+      <p class="hint">Leave empty when there are none, which is often the right answer. Select text in the source to copy it in as written.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>GitHub URL <small>the work's own repo, or leave empty</small></legend>
+      <input type="text" id="github" inputmode="url" placeholder="https://github.com/owner/repo" autocomplete="off">
+      <div class="chips" id="ghChips"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Note <small>optional, for yourself</small></legend>
+      <textarea id="note" placeholder="Why you chose this, or what was unclear"></textarea>
+    </fieldset>
+
+    <div class="actions">
+      <button type="button" class="primary" id="save">Save &amp; next</button>
+      <select id="skipReason" aria-label="Skip reason">
+        <option value="not_ai">Skip: not about AI</option>
+        <option value="no_text">Skip: no usable text</option>
+      </select>
+      <button type="button" class="secondary" id="skip">Skip</button>
+      <span id="status" role="status"></span>
+    </div>
+
+    <details>
+      <summary>Rules from the labeling guide</summary>
+      <ul>
+        <li>Label only what this text says. No outside knowledge, no URL guessing.</li>
+        <li>Maturity: if two stages are described, pick the most mature one available now. If unsure between two, pick the less mature.</li>
+        <li>Results: only the work's own numbers tied to a named benchmark, dataset or evaluation. Copy the number with its unit (80.2%, +7.5 NDCG@10).</li>
+        <li>Skip baseline or competitor numbers, numbers with no named evaluation ("98% less context"), and sizes or counts ("300 tasks").</li>
+        <li>GitHub: github.com/owner/repo of the work itself. github.io, Hugging Face and other people's repos don't count.</li>
+      </ul>
+    </details>
+  </section>
+</main>
+<div id="selbar" role="toolbar" aria-label="Copy selection into">
+  <button type="button" data-to="benchmark">→ Benchmark</button>
+  <button type="button" data-to="value">→ Number</button>
+  <button type="button" data-to="github">→ GitHub</button>
+</div>
+<script>
+{
+  const $ = id => document.getElementById(id);
+  const GITHUB_RE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/;
+  let items = [], labels = {}, index = 0, db = null, saving = false;
+
+  const label = item => labels[item.key];
+  const counts = () => {
+    let done = 0, skipped = 0;
+    for (const item of items) { const l = label(item); if (l) l.status === 'skipped' ? skipped++ : done++; }
+    return {done, skipped};
+  };
+
+  function setStatus(text, kind = '') { $('status').textContent = text; $('status').className = kind; }
+
+  function renderProgress() {
+    const {done, skipped} = counts();
+    $('progress').textContent = items.length
+      ? `Item ${index + 1} of ${items.length} · ${done} labeled · ${skipped} skipped`
+      : 'No items';
+    $('bar').firstElementChild.style.width = items.length ? `${100 * (done + skipped) / items.length}%` : '0';
+  }
+
+  function addResultRow(benchmark = '', value = '') {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const bench = Object.assign(document.createElement('input'), {type: 'text', placeholder: 'Benchmark / dataset', value: benchmark});
+    const val = Object.assign(document.createElement('input'), {type: 'text', placeholder: 'Number as written', value: value});
+    bench.dataset.role = 'benchmark'; val.dataset.role = 'value';
+    const remove = Object.assign(document.createElement('button'), {type: 'button', className: 'icon', textContent: '×', title: 'Remove this result'});
+    remove.addEventListener('click', () => row.remove());
+    row.append(bench, val, remove);
+    $('results').append(row);
+    return row;
+  }
+
+  function readForm() {
+    const maturity = document.querySelector('input[name=maturity]:checked')?.value || '';
+    const results = [...$('results').querySelectorAll('.row')].map(row => ({
+      benchmark: row.querySelector('[data-role=benchmark]').value.trim(),
+      value: row.querySelector('[data-role=value]').value.trim(),
+    })).filter(r => r.benchmark || r.value);
+    return {maturity, results, github_url: $('github').value.trim(), note: $('note').value.trim()};
+  }
+
+  function fillForm(draft) {
+    document.querySelectorAll('input[name=maturity]').forEach(r => { r.checked = r.value === draft.maturity; });
+    $('results').replaceChildren();
+    (draft.results || []).forEach(r => addResultRow(r.benchmark, r.value));
+    $('github').value = draft.github_url || '';
+    $('note').value = draft.note || '';
+  }
+
+  function renderItem(draft) {
+    const item = items[index];
+    if (!item) return;
+    const saved = label(item);
+    $('meta').replaceChildren();
+    for (const [text, strong] of [[item.source, true], [item.date, false], [`snapshot ${item.snapshot_id}`, false]]) {
+      const el = document.createElement(strong ? 'b' : 'span');
+      el.textContent = text;
+      $('meta').append(el);
+    }
+    if (saved) {
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = saved.status === 'skipped' ? 'skipped' : 'labeled';
+      $('meta').append(badge);
+    }
+    $('title').textContent = item.title;
+    $('content').textContent = item.content;
+    $('ghChips').replaceChildren();
+    const links = [...new Set(`${item.title}\n${item.content}`.match(/https?:\/\/github\.com\/[\w.-]+\/[\w.-]+/g) || [])];
+    links.forEach(link => {
+      const chip = Object.assign(document.createElement('button'), {type: 'button', textContent: link, title: 'Use this link'});
+      chip.addEventListener('click', () => { $('github').value = link.replace(/^http:/, 'https:'); });
+      $('ghChips').append(chip);
+    });
+    fillForm(draft || saved || {});
+    setStatus(saved ? `Saved ${new Date(saved.saved_at).toLocaleString()}` : '');
+    $('source').scrollTop = 0;
+    renderProgress();
+  }
+
+  function go(to) {
+    if (!items.length) return;
+    index = (to + items.length) % items.length;
+    renderItem();
+  }
+
+  function nextOpen() {
+    for (let step = 1; step <= items.length; step++) {
+      const candidate = (index + step) % items.length;
+      if (!label(items[candidate])) return go(candidate);
+    }
+    setStatus('Every item has a label or a skip.', 'ok');
+  }
+
+  function validate(form) {
+    if (!form.maturity) return 'Choose a maturity value.';
+    if (form.results.some(r => !r.benchmark || !r.value)) return 'Each result needs both a benchmark and a number.';
+    if (form.github_url && !GITHUB_RE.test(form.github_url)) return 'GitHub URL must look like https://github.com/owner/repo.';
+    return '';
+  }
+
+  async function write(record) {
+    if (!db) { setStatus('Saving is unavailable in this view; nothing was kept.', 'err'); return false; }
+    if (saving) return false;
+    saving = true;
+    setStatus('Saving…');
+    try {
+      await db.doc(`labels/${record.key}`).set(record);
+      labels[record.key] = record;
+      return true;
+    } catch (error) {
+      setStatus(`Not saved: ${error?.message || error}`, 'err');
+      return false;
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function save() {
+    const item = items[index];
+    if (!item) return;
+    const form = readForm();
+    const problem = validate(form);
+    if (problem) return setStatus(problem, 'err');
+    const ok = await write({key: item.key, item_id: item.id, status: 'labeled', ...form, skip_reason: '', saved_at: new Date().toISOString()});
+    if (ok) nextOpen();
+  }
+
+  async function skip() {
+    const item = items[index];
+    if (!item) return;
+    const ok = await write({key: item.key, item_id: item.id, status: 'skipped', maturity: '', results: [], github_url: '',
+      note: $('note').value.trim(), skip_reason: $('skipReason').value, saved_at: new Date().toISOString()});
+    if (ok) nextOpen();
+  }
+
+  function placeSelectionBar() {
+    const selection = getSelection();
+    const text = selection?.toString().trim();
+    if (!text || !$('source').contains(selection.anchorNode)) { $('selbar').style.display = 'none'; return; }
+    const rect = selection.getRangeAt(0).getBoundingClientRect();
+    const bar = $('selbar');
+    bar.style.display = 'flex';
+    bar.style.top = `${Math.max(44, rect.top - 48)}px`;
+    bar.style.left = `${Math.min(innerWidth - bar.offsetWidth - 8, Math.max(8, rect.left))}px`;
+  }
+
+  function copySelection(target) {
+    const text = getSelection().toString().trim().replace(/\s+/g, ' ');
+    if (!text) return;
+    if (target === 'github') {
+      $('github').value = text;
+    } else {
+      const rows = [...$('results').querySelectorAll('.row')];
+      const open = rows.find(row => !row.querySelector(`[data-role=${target}]`).value);
+      const row = open || addResultRow();
+      row.querySelector(`[data-role=${target}]`).value = text;
+    }
+    getSelection().removeAllRanges();
+    $('selbar').style.display = 'none';
+  }
+
+  $('prev').addEventListener('click', () => go(index - 1));
+  $('next').addEventListener('click', () => go(index + 1));
+  $('nextOpen').addEventListener('click', nextOpen);
+  $('addResult').addEventListener('click', () => addResultRow().querySelector('input').focus());
+  $('save').addEventListener('click', save);
+  $('skip').addEventListener('click', skip);
+  document.addEventListener('selectionchange', () => requestAnimationFrame(placeSelectionBar));
+  $('selbar').addEventListener('pointerdown', event => event.preventDefault());
+  $('selbar').addEventListener('click', event => { const to = event.target.closest('button')?.dataset.to; if (to) copySelection(to); });
+  document.addEventListener('keydown', event => {
+    const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && document.activeElement.type !== 'radio';
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); save(); return; }
+    if (event.altKey && event.key === 'ArrowLeft') { event.preventDefault(); go(index - 1); return; }
+    if (event.altKey && event.key === 'ArrowRight') { event.preventDefault(); go(index + 1); return; }
+    if (!typing && /^[1-4]$/.test(event.key)) {
+      document.querySelectorAll('input[name=maturity]')[Number(event.key) - 1].checked = true;
+    }
+  });
+
+  function showBanner(text) { $('banner').textContent = text; $('banner').style.display = text ? 'block' : 'none'; }
+
+  async function connect() {
+    const timer = setTimeout(() => showBanner('Still connecting to storage… labels can’t be saved until it answers.'), 10000);
+    db = await window.claude?.use?.('db') ?? null;
+    clearTimeout(timer);
+    if (!db) { showBanner('Storage is unavailable in this view: labels can’t be saved here. Open the page on claude.ai while signed in.'); return; }
+    showBanner('');
+    db.collection('labels').onSnapshot(snapshot => {
+      for (const doc of snapshot.docs) labels[doc.data().key] = doc.data();
+      renderProgress();
+      const item = items[index];
+      if (item && label(item) && !$('status').textContent) setStatus(`Saved ${new Date(label(item).saved_at).toLocaleString()}`);
+    }, error => showBanner(`Could not load saved labels: ${error?.message || error}`));
+  }
+
+  async function start(restored = {}) {
+    try {
+      const response = await fetch('items.json');
+      items = await response.json();
+    } catch (error) {
+      $('title').textContent = 'Could not load items.json';
+      return;
+    }
+    index = Math.min(restored.index | 0, Math.max(0, items.length - 1));
+    renderItem(restored.draft);
+    window.claude?.hot?.snapshot?.(() => ({index, draft: readForm()}));
+    connect();
+  }
+
+  window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
+}
+</script>
+</body>
+</html>

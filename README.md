@@ -81,6 +81,19 @@ auto-approved.
 `gen-digests` falls back to a hardcoded prompt if `optimize` hasn't been run.
 The SIMBA-optimized prompt produces better extractions but is not required.
 
+## Study with human labels (in progress)
+
+The pipeline above grades the extractor against labels the same model wrote.
+`PLAN.md` replaces that with a study on human labels; follow its phases.
+
+```bash
+uv run collect        # per-day arXiv, HN stories with article text
+uv run select-items   # → artifacts/labeling/items.json (72 candidates, balanced)
+```
+
+Label the items in the labeling page (`tools/labeling/index.html`, published
+as an artifact with its own storage), following `docs/labeling_guide.md`.
+
 ## Alternative prompt optimizers
 
 SIMBA is the pipeline default, but two alternatives are available for

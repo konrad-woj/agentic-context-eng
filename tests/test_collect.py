@@ -29,13 +29,66 @@ def test_hn_request_uses_valid_algolia_params(monkeypatch):
             pass
 
         def json(self):
-            return {"hits": [{"objectID": "1", "title": "LLM thing", "points": 99,
+            return {"hits": [{"objectID": "1", "title": "LLM thing", "points": 99, "url": "https://example.com/a",
                               "num_comments": 5, "created_at": "2026-02-20T10:00:00Z"}]}
 
     monkeypatch.setattr(collect.requests, "get", lambda url, params, timeout: captured.append(params) or Resp())
+    monkeypatch.setattr(collect, "fetch_article", lambda url: "Article body")
     monkeypatch.setattr(collect.time, "sleep", lambda s: None)
     posts = collect.fetch_hackernews(collect.SNAPSHOTS[1], max_results=5)
 
     assert posts and posts[0]["points"] == 99
     assert all(p["tags"] == "story" and p["query"] for p in captured)
     assert all("created_at_i>=" in p["numericFilters"] for p in captured)
+    assert posts[0]["summary"] == "Article body"
+
+
+def test_window_days_cover_the_whole_window():
+    days = collect.window_days({"date_from": "2026-02-27", "date_to": "2026-03-02"})
+    assert days == ["20260227", "20260228", "20260301", "20260302"]
+
+
+def test_arxiv_queries_every_day_of_the_window(monkeypatch):
+    queries = []
+    empty_feed = '<feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+    monkeypatch.setattr(collect, "_arxiv_get", lambda params: queries.append(params["search_query"]) or empty_feed)
+    monkeypatch.setattr(collect.time, "sleep", lambda s: None)
+    snapshot = {"date_from": "2026-01-30", "date_to": "2026-01-31"}
+
+    collect.fetch_arxiv(snapshot)
+
+    assert len(queries) == 2 * len(collect.ARXIV_CATEGORIES)
+    assert any("[202601300000 TO 202601302359]" in q for q in queries)
+
+
+def test_arxiv_get_retries_rate_limits(monkeypatch):
+    calls = []
+
+    class Resp:
+        def __init__(self, status: int):
+            self.status_code, self.text = status, "<feed/>"
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise collect.requests.HTTPError(response=self)
+
+    responses = iter([Resp(429), Resp(200)])
+    monkeypatch.setattr(collect.requests, "get", lambda url, params, timeout: calls.append(1) or next(responses))
+    monkeypatch.setattr(collect.time, "sleep", lambda s: None)
+
+    assert collect._arxiv_get({}) == "<feed/>"
+    assert len(calls) == 2
+
+
+def test_article_text_drops_self_posts_and_empty_pages(monkeypatch):
+    monkeypatch.setattr(collect, "fetch_article", lambda url: "" if "empty" in url else "text")
+    monkeypatch.setattr(collect.time, "sleep", lambda s: None)
+    posts = [
+        {"url": "https://news.ycombinator.com/item?id=1"},
+        {"url": "https://example.com/empty"},
+        {"url": "https://example.com/ok"},
+    ]
+
+    kept = collect.attach_article_text(posts)
+
+    assert [p["url"] for p in kept] == ["https://example.com/ok"]
