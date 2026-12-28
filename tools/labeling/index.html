@@ -204,7 +204,7 @@ details ul{padding-inline-start:20px;margin:8px 0 0;font-size:14px}
       $('meta').append(badge);
     }
     $('title').textContent = item.title;
-    $('content').textContent = item.content;
+    $('content').textContent = item.content.replace(/^[ \t#]*$/gm, '').replace(/^\t+/gm, '').replace(/\n{3,}/g, '\n\n').trim();
     $('ghChips').replaceChildren();
     const links = [...new Set(`${item.title}\n${item.content}`.match(/https?:\/\/github\.com\/[\w.-]+\/[\w.-]+/g) || [])];
     links.forEach(link => {
