@@ -43,17 +43,26 @@ These hold for every phase, so results can't be tuned toward a conclusion:
 
 ## Phase 1 — Data
 
-- [ ] arXiv: sample across each snapshot window instead of only its last day.
-- [ ] HackerNews: fetch the linked article text; drop link-only items.
-- [ ] Drop items that are not about AI (rule from the guide).
-- [ ] Pick 60 items for labeling: ~20 arXiv, ~20 blog, ~20 HN, spread over
-      the three snapshots. Split 30 train / 30 test before anyone looks at
-      model output.
+- [x] arXiv: queried one day at a time, so every day of each window is
+      represented.
+- [x] HackerNews: linked article text fetched directly (GitHub pages via
+      raw.githubusercontent.com); link-only items and self-posts dropped.
+- [x] Lab blogs: feeds now list only recent posts, so entries from the April
+      2026 collection (`backup/data`) are merged in; their text is re-fetched.
+- [x] Keyword screen for AI-related items (`steps/select_label_items.py`);
+      the labeler skips anything off-topic that gets through.
+- [x] `uv run select-items`: 72 candidates, 8 per snapshot × source type,
+      seeded. Labeling stops at ~60 usable labels; skips don't count.
+- [x] `scripts/check_item_sources.py`: a sample of items re-fetched from
+      source matches the stored text.
+- [ ] Train/test split (30/30), drawn once after labeling, before any model
+      output is looked at.
 
 ## Phase 2 — Human labels
 
-- [ ] Labeling web page: one item at a time, saves as you go, exports JSON.
-- [ ] Main labeler labels all 60 from scratch (~2 h).
+- [x] Labeling page (`tools/labeling/index.html`): one item at a time, no
+      model output shown, saves each label to the artifact's storage.
+- [ ] Main labeler labels the items from scratch (~2 h).
 - [ ] Second labeler (different model family, blind) labels 20 of them;
       report per-field agreement and fix the guide where it is below ~80%.
 
