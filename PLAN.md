@@ -30,6 +30,8 @@ These hold for every phase, so results can't be tuned toward a conclusion:
 - Every arm runs on the same items with the same text. Every run is reported,
   including bad ones.
 - The item text the models see is checked against the collected source.
+- The token budget, the decay half-life and the hand-written notes are
+  fixed before round B and never tuned on ratings.
 - Nothing tuned on the old model-labeled trainset (optimized prompts,
   demos) is reused: 7 of the 72 candidates also appear in it.
 
@@ -90,16 +92,41 @@ Same student model and the same 30 test items for every arm:
 
 ## Phase 5 — Personalization study (question 2)
 
-- [ ] Wire playbooks into `generate_digests.py` (today they are never read).
+Arms, per persona; every learning arm gets the same token budget and the
+same feedback, so they differ only in how feedback is kept:
+
+| Arm | What is added to the static prompt |
+|---|---|
+| Static | nothing |
+| Hand-written note | a short persona note, written before any rating |
+| Raw feedback log | rated cards verbatim (title, rating, comment), newest first, cut to the budget |
+| ACE playbook | bullets from an LLM Reflector + Curator, with counters and time decay |
+
+- [ ] Wire the added context into `generate_digests.py` (today playbooks are
+      never read).
 - [ ] Same item pool and same card format for both personas.
-- [ ] Round 1 (snapshot A): static prompt → rate → build each persona's
-      playbook with an LLM Reflector (lessons from rated cards) and Curator
-      (merge into the playbook, helpful/harmful counters), ACE-style.
-- [ ] Round 2 (snapshots B, C): three arms per persona — static,
-      static + learned playbook, static + hand-written persona note.
+- [ ] Playbook entries: `content`, `helpful`, `harmful`, `created_in`,
+      `last_confirmed_in` (snapshot). The Curator only adds entries or
+      updates counters (delta edits, as in ACE), never rewrites the whole
+      playbook; a rating that contradicts an entry counts as harmful.
+- [ ] Time decay: an entry's weight is `(helpful − harmful) × 0.5^age`, where
+      `age` is the number of snapshots since it was last confirmed (half-life:
+      one snapshot). Entries are ordered by weight; those at or below zero are
+      dropped, and the lowest go first when the budget is exceeded.
+- [ ] Rounds, so feedback accumulates and decay has something to act on:
+      - A: static prompt only → rate → first playbook and first log.
+      - B: all four arms → blind rating → playbook and log updated from the
+        same B ratings.
+      - C: all four arms → blind rating.
+- [ ] Decay ablation: also build the C playbook without decay. If the two
+      prompts are identical, report that; if not, add "ACE without decay" as
+      a fifth arm on C.
 - [ ] Blind rating: shuffled cards, arm hidden, one persona per session
-      (~100–150 cards, ~2 h).
+      (~150–200 cards, ~3 h).
 - [ ] Report per-arm mean rating with CIs; disclose who rated.
+- [ ] Limitation to report: with three snapshots, decay acts over one step
+      only, so this tests whether it does harm more than whether it helps
+      under long-term preference drift.
 
 ## Phase 6 — Write-up
 
