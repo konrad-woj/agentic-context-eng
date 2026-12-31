@@ -1,70 +1,80 @@
 """
-AI Digest Data Collector — v2
-==============================
-Collects data from arXiv, HackerNews, and lab RSS feeds for three snapshots.
+AI Digest Data Collector
+========================
+Collects arXiv papers, HackerNews stories and lab blog posts for three date
+windows ("snapshots"):
 
-Snapshots (short windows, complete RSS):
-  A: Jan 20–31 2026  — MCP governance, OpenAI vs Anthropic, Microsoft
-  B: Feb 15–28 2026  — Claude Sonnet 4.6, SWE-bench 80.8%, sabotage report
-  C: Mar  1–15 2026  — GPT-5.4, AlphaEvolve, MCP 97M installs
+  A: Jan 20–31 2026
+  B: Feb 15–28 2026
+  C: Mar  1–15 2026
+
+arXiv is queried one day at a time so every day of a window is represented.
+HackerNews stories carry the linked article's text; link-only stories and
+self-posts are dropped. Article text is fetched directly and extracted with
+trafilatura (GitHub pages via raw.githubusercontent.com), capped at 3000
+characters.
+
+Lab feeds keep only their latest posts, so blog entries also come from the
+April 2026 collection in backup/data (title, URL, date); their text is
+fetched again like any other article.
+
+All snapshots are fetched in one run, after the fact, so they describe each
+window as the sources show it today; they are not live captures.
 
 Usage:
   uv run collect
 
 Output:
-  data/snapshot_A_jan2026.json
-  data/snapshot_B_feb2026.json
-  data/snapshot_C_mar2026.json
+  artifacts/data/snapshot_A_jan2026.json
+  artifacts/data/snapshot_B_feb2026.json
+  artifacts/data/snapshot_C_mar2026.json
 """
 
 import json
 import re
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-
-ROOT = Path(__file__).parent.parent
 
 import feedparser
 import requests
+import trafilatura
+
+ROOT = Path(__file__).parent.parent
 
 # ── Snapshot configuration ────────────────────────────────────────────────────
 
 SNAPSHOTS = [
     {
         "id":            "A_jan2026",
-        "label":         "Jan 20–31 2026 — MCP governance, Microsoft pivot, revenue race",
+        "label":         "Jan 20–31 2026",
         "date_from":     "2026-01-20",
         "date_to":       "2026-01-31",
-        "arxiv_from":    "20260120",
-        "arxiv_to":      "20260131",
         "jordan_keywords": ["mcp", "linux foundation", "microsoft", "anthropic", "revenue", "governance", "enterprise"],
         "alex_keywords":   ["protocol", "sdk", "open source", "benchmark", "architecture", "inference"],
     },
     {
         "id":            "B_feb2026",
-        "label":         "Feb 15–28 2026 — Claude Sonnet 4.6, SWE-bench 80.8%, sabotage report",
+        "label":         "Feb 15–28 2026",
         "date_from":     "2026-02-15",
         "date_to":       "2026-02-28",
-        "arxiv_from":    "20260215",
-        "arxiv_to":      "20260228",
         "jordan_keywords": ["enterprise", "coding", "vendor", "adoption", "safety", "report", "revenue"],
         "alex_keywords":   ["swe-bench", "context window", "token", "computer use", "benchmark", "api", "sonnet"],
     },
     {
         "id":            "C_mar2026",
-        "label":         "Mar 1–15 2026 — GPT-5.4, AlphaEvolve, MCP 97M installs",
+        "label":         "Mar 1–15 2026",
         "date_from":     "2026-03-01",
         "date_to":       "2026-03-15",
-        "arxiv_from":    "20260301",
-        "arxiv_to":      "20260315",
         "jordan_keywords": ["gpt-5.4", "human baseline", "agent", "workforce", "standard", "install"],
         "alex_keywords":   ["osworld", "alphaevolve", "compute", "evolutionary", "coding agent", "mcp sdk"],
     },
 ]
 
 # ── RSS feeds ─────────────────────────────────────────────────────────────────
+
+FEED_ARCHIVE_DIR = ROOT / "backup" / "data"
 
 RSS_FEEDS = {
     "anthropic":   "https://www.anthropic.com/news/rss.xml",
@@ -84,30 +94,64 @@ def clamp(text: str, max_chars: int = 600) -> str:
     return text[:max_chars] + "..." if len(text) > max_chars else text
 
 
+ARTICLE_MAX_CHARS = 3000
+_CODE_LINK_RE = re.compile(r"https?://(?:github\.com|huggingface\.co)/[\w\-.]+/[\w\-.]+")
+
+
+_GITHUB_PAGE_RE = re.compile(r"^https?://github\.com/([\w.-]+)/([\w.-]+)(?:/blob/([^/]+)/(.+))?/?$")
+
+
+def github_raw_url(url: str) -> str | None:
+    """raw.githubusercontent.com URL for a GitHub repo (its README) or a file page; None otherwise.
+
+    Example:
+        github_raw_url("https://github.com/acme/tool")
+        # "https://raw.githubusercontent.com/acme/tool/HEAD/README.md"
+    """
+    match = _GITHUB_PAGE_RE.match(url)
+    if not match:
+        return None
+    owner, repo, ref, path = match.groups()
+    return f"https://raw.githubusercontent.com/{owner}/{repo}/{ref or 'HEAD'}/{path or 'README.md'}"
+
+
 def fetch_article(url: str, timeout: int = 20) -> str:
-    """Fetch full article text via Jina reader (handles JS-rendered pages)."""
+    """Fetch a page and return its main text, capped, with code links kept.
+
+    The text is the page's article body as extracted by trafilatura (Markdown,
+    links inline). GitHub repo and file pages are read from
+    raw.githubusercontent.com instead (the README for a repo). GitHub / Hugging Face links found anywhere in it are listed
+    after the cap, so a link near the end of a long post is not lost.
+    Returns "" when the page can't be fetched or has no extractable text.
+
+    Example:
+        fetch_article("https://openai.com/index/taisei/")
+        # "# Taisei Corporation shapes the next generation of talent with AI\n\n..."
+    """
+    raw_url = github_raw_url(url)
     try:
-        resp = requests.get(
-            "https://r.jina.ai/" + url,
-            timeout=timeout,
-            headers={"User-Agent": "Mozilla/5.0"},
-        )
+        resp = requests.get(raw_url or url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0"})
         resp.raise_for_status()
-    except requests.RequestException:
+    except requests.RequestException as error:
+        status = getattr(error.response, "status_code", None)
+        print(f"      ✗ fetch {status or type(error).__name__}: {url[:70]}")
         return ""
 
-    text = resp.text
+    if raw_url:
+        # A raw file is already plain text; name the repository, since its own URL rarely appears in it.
+        owner, repo = _GITHUB_PAGE_RE.match(url).groups()[:2]
+        readme = re.sub(r"\n\s*\n+", "\n\n", re.sub(r"<[^>]+>", "", resp.text)).strip()
+        text = f"Repository: https://github.com/{owner}/{repo}\n\n{readme}"
+    else:
+        # Bytes, not resp.text: requests assumes Latin-1 when the header names no charset,
+        # while trafilatura reads the charset the page itself declares.
+        text = trafilatura.extract(resp.content, output_format="markdown", include_links=True, url=resp.url) or ""
+    if not text:
+        return ""
 
-    # Append any GitHub / HuggingFace links found in the markdown
-    links = re.findall(
-        r'https?://(?:github\.com|huggingface\.co)/[\w\-\.]+/[\w\-\.]+',
-        text,
-    )
-    unique_links = list(dict.fromkeys(links))
-    if unique_links:
-        text += "\n\nLinks: " + "  ".join(unique_links[:10])
-
-    return text
+    code_links = list(dict.fromkeys(_CODE_LINK_RE.findall(text)))[:10]
+    body = clamp(text, ARTICLE_MAX_CHARS)
+    return body + ("\n\nLinks: " + "  ".join(code_links) if code_links else "")
 
 
 def strip_html(text: str) -> str:
@@ -136,16 +180,22 @@ def parse_dt(date_str: str) -> datetime | None:
     return None
 
 
+def as_utc(dt: datetime | None) -> datetime:
+    """Timezone-aware datetime; naive values are taken as UTC, None as the earliest time."""
+    if dt is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
 def in_window(date_str: str, date_from: str, date_to: str) -> bool:
-    """Check if a date string falls within the specified date range."""
+    """Whether a date falls in [date_from, date_to], both days included."""
     dt = parse_dt(date_str)
     if not dt:
         return False
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+    dt = as_utc(dt)
     d_from = datetime.strptime(date_from, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    d_to   = datetime.strptime(date_to,   "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    return d_from <= dt <= d_to
+    d_end  = datetime.strptime(date_to,   "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(days=1)
+    return d_from <= dt < d_end
 
 
 def score_relevance(
@@ -167,75 +217,99 @@ def score_relevance(
 
 # ── Source 1: arXiv ───────────────────────────────────────────────────────────
 
-def fetch_arxiv(snapshot: dict, max_per_cat: int = 15) -> list[dict]:
-    """Fetches papers from arXiv API for specified categories and date range."""
+ARXIV_RETRY_DELAYS = (10, 30, 60)   # seconds; arXiv answers bursts with 429
+
+
+def window_days(snapshot: dict) -> list[str]:
+    """Every day of the snapshot window as YYYYMMDD, inclusive."""
+    start = datetime.strptime(snapshot["date_from"], "%Y-%m-%d")
+    end   = datetime.strptime(snapshot["date_to"], "%Y-%m-%d")
+    return [(start + timedelta(days=offset)).strftime("%Y%m%d")
+            for offset in range((end - start).days + 1)]
+
+
+def _arxiv_get(params: dict) -> str | None:
+    """Query the arXiv API, retrying rate-limit and server errors with backoff."""
+    for delay in (*ARXIV_RETRY_DELAYS, None):
+        try:
+            resp = requests.get("https://export.arxiv.org/api/query", params=params, timeout=30)
+            resp.raise_for_status()
+            return resp.text
+        except requests.RequestException as e:
+            status = getattr(e.response, "status_code", None)
+            if delay is None or (status is not None and status not in (429, 500, 502, 503)):
+                print(f"      ✗ {e}")
+                return None
+            print(f"      … arXiv {status or 'error'}, retrying in {delay}s")
+            time.sleep(delay)
+    return None
+
+
+def _parse_arxiv_feed(xml_text: str, cat: str) -> list[dict]:
+    ns   = {"a": "http://www.w3.org/2005/Atom"}
+    root = ET.fromstring(xml_text)
+    papers = []
+
+    for entry in root.findall("a:entry", ns):
+
+        def txt(tag: str) -> str:
+            el = entry.find(tag, ns)
+            return el.text.strip() if el is not None and el.text else ""
+
+        raw_id   = txt("a:id")
+        arxiv_id = raw_id.split("/abs/")[-1].strip()
+        abstract = txt("a:summary").replace("\n", " ")
+
+        url = raw_id
+        for link in entry.findall("a:link", ns):
+            if link.get("type") == "text/html":
+                url = link.get("href", raw_id)
+                break
+
+        # GitHub link sometimes appears in abstract (e.g. via Papers with Code)
+        gh = re.search(r"https?://github\.com/[\w\-]+/[\w\-]+", abstract)
+
+        authors = [
+            a.find("a:name", ns).text
+            for a in entry.findall("a:author", ns)
+            if a.find("a:name", ns) is not None
+        ]
+
+        papers.append({
+            "source":     "arxiv",
+            "category":   cat,
+            "arxiv_id":   arxiv_id,
+            "url":        url,
+            "github_url": gh.group(0) if gh else "",
+            "title":      txt("a:title").replace("\n", " "),
+            "abstract":   abstract,
+            "authors":    authors[:5],
+            "published":  txt("a:published"),
+        })
+    return papers
+
+
+def fetch_arxiv(snapshot: dict, max_per_cat_per_day: int = 3) -> list[dict]:
+    """Fetches papers per category for every day of the window.
+
+    One query per day: a single window-wide query sorted by date returns only
+    the window's last day.
+    """
     papers = []
 
     for cat in ARXIV_CATEGORIES:
         print(f"    arXiv [{cat}] ...")
-        params = {
-            "search_query": (
-                f"cat:{cat} AND "
-                f"submittedDate:[{snapshot['arxiv_from']}0000 "
-                f"TO {snapshot['arxiv_to']}2359]"
-            ),
-            "sortBy":      "submittedDate",
-            "sortOrder":   "descending",
-            "max_results": max_per_cat,
-        }
-        try:
-            resp = requests.get(
-                "https://export.arxiv.org/api/query",
-                params=params,
-                timeout=30,
-            )
-            resp.raise_for_status()
-        except requests.RequestException as e:
-            print(f"      ✗ {e}")
-            time.sleep(5)
-            continue
-
-        ns   = {"a": "http://www.w3.org/2005/Atom"}
-        root = ET.fromstring(resp.text)
-
-        for entry in root.findall("a:entry", ns):
-
-            def txt(tag: str) -> str:
-                el = entry.find(tag, ns)
-                return el.text.strip() if el is not None and el.text else ""
-
-            raw_id   = txt("a:id")
-            arxiv_id = raw_id.split("/abs/")[-1].strip()
-            abstract = txt("a:summary").replace("\n", " ")
-
-            url = raw_id
-            for link in entry.findall("a:link", ns):
-                if link.get("type") == "text/html":
-                    url = link.get("href", raw_id)
-                    break
-
-            # GitHub link sometimes appears in abstract (e.g. via Papers with Code)
-            gh = re.search(r"https?://github\.com/[\w\-]+/[\w\-]+", abstract)
-
-            authors = [
-                a.find("a:name", ns).text
-                for a in entry.findall("a:author", ns)
-                if a.find("a:name", ns) is not None
-            ]
-
-            papers.append({
-                "source":     "arxiv",
-                "category":   cat,
-                "arxiv_id":   arxiv_id,
-                "url":        url,
-                "github_url": gh.group(0) if gh else "",
-                "title":      txt("a:title").replace("\n", " "),
-                "abstract":   abstract,
-                "authors":    authors[:5],
-                "published":  txt("a:published"),
-            })
-
-        time.sleep(3)   # arXiv rate limit
+        for day in window_days(snapshot):
+            params = {
+                "search_query": f"cat:{cat} AND submittedDate:[{day}0000 TO {day}2359]",
+                "sortBy":       "submittedDate",
+                "sortOrder":    "descending",
+                "max_results":  max_per_cat_per_day,
+            }
+            xml_text = _arxiv_get(params)
+            if xml_text:
+                papers.extend(_parse_arxiv_feed(xml_text, cat))
+            time.sleep(3)   # arXiv rate limit
 
     seen, unique = set(), []
     for p in papers:
@@ -318,53 +392,87 @@ def fetch_hackernews(snapshot: dict, max_results: int = 30) -> list[dict]:
 
     if not unique:
         print("    ⚠ HackerNews returned 0 posts — check the API response before continuing")
-    print(f"    → {len(unique)} posts")
-    return unique[:max_results]
+    with_text = attach_article_text(unique[:max_results])
+    print(f"    → {len(unique)} posts, {len(with_text)} of the top {max_results} with article text")
+    return with_text
+
+
+def attach_article_text(posts: list[dict]) -> list[dict]:
+    """Adds the linked article's text as `summary`; drops posts without one.
+
+    Title and points alone left every HN label a guess. Ask HN and other
+    self-posts link back to news.ycombinator.com and are dropped too.
+    """
+    kept = []
+    for post in posts:
+        if "news.ycombinator.com" in post["url"]:
+            continue
+        text = fetch_article(post["url"])
+        time.sleep(1)
+        if text:
+            kept.append(post | {"summary": text})
+    return kept
 
 
 # ── Source 3: RSS ─────────────────────────────────────────────────────────────
 
+def feed_entries(feed_url: str) -> list[dict]:
+    try:
+        feed = feedparser.parse(feed_url)
+    except Exception as e:
+        print(f"      ✗ {e}")
+        return []
+    return [
+        {
+            "url":       entry.get("link", ""),
+            "title":     entry.get("title", "").strip(),
+            "published": entry.get("published", entry.get("updated", "")),
+            "tags":      [t.get("term", "") for t in entry.get("tags", [])],
+        }
+        for entry in feed.entries
+    ]
+
+
+def archived_entries(snapshot: dict, source: str) -> list[dict]:
+    """Feed entries recorded by the April 2026 collection, for posts the live feed no longer lists.
+
+    Feeds keep only their latest posts, so a feed read today may not reach back
+    to the window. Only the entry metadata is reused; the text is fetched again.
+    """
+    path = FEED_ARCHIVE_DIR / f"snapshot_{snapshot['id']}.json"
+    if not path.exists():
+        return []
+    posts = json.loads(path.read_text())["rss"]
+    return [
+        {key: post[key] for key in ("url", "title", "published", "tags")}
+        for post in posts
+        if post["source"] == f"blog_{source}"
+    ]
+
+
 def fetch_rss(snapshot: dict, max_per_feed: int = 8) -> list[dict]:
-    """For snapshots within the last 3 months RSS is complete. feedparser handles all major formats (RSS 2.0, Atom)."""
     posts = []
 
     for source, feed_url in RSS_FEEDS.items():
         print(f"    RSS [{source}] ...")
-        try:
-            feed = feedparser.parse(feed_url)
-        except Exception as e:
-            print(f"      ✗ {e}")
-            continue
+        live = feed_entries(feed_url)
+        archived = archived_entries(snapshot, source)
+        entries = list({entry["url"]: entry for entry in archived + live if entry["url"]}.values())
+        in_snapshot = [e for e in entries if in_window(e["published"], snapshot["date_from"], snapshot["date_to"])]
+        in_snapshot.sort(key=lambda e: as_utc(parse_dt(e["published"])), reverse=True)
+        print(f"      {len(live)} live + {len(archived)} archived entries, {len(in_snapshot)} in window")
 
         count = 0
-        for entry in feed.entries:
-            pub = entry.get("published", entry.get("updated", ""))
-            if not in_window(pub, snapshot["date_from"], snapshot["date_to"]):
-                continue
-
-            url = entry.get("link", "")
-            content = fetch_article(url) if url else ""
-
+        for entry in in_snapshot:
+            content = fetch_article(entry["url"])
+            time.sleep(1)
             if not content:
-                print(f"      ✗ empty content — skipping {entry.get('title', '')[:50]}")
+                print(f"      ✗ empty content — skipping {entry['title'][:50]}")
                 continue
-
-            posts.append({
-                "source":    f"blog_{source}",
-                "url":       url,
-                "title":     entry.get("title", "").strip(),
-                "summary":   clamp(content, 3000),
-                "published": pub,
-                "tags":      [t.get("term", "") for t in entry.get("tags", [])],
-            })
-
+            posts.append({"source": f"blog_{source}", "summary": content} | entry)
             count += 1
             if count >= max_per_feed:
                 break
-
-            time.sleep(1)
-
-        time.sleep(0.5)
 
     print(f"    → {len(posts)} RSS posts")
     return posts

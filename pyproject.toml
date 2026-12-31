@@ -13,6 +13,7 @@ dependencies = [
     "dspy>=3.0",   # GEPA optimizer requires dspy>=3.0
     # Utilities
     "python-dotenv>=1.0",
+    "trafilatura>=2.4.0",
 ]
 
 [tool.uv]
@@ -21,6 +22,7 @@ package = true
 [project.scripts]
 collect        = "steps.collect:main"
 gen-trainset   = "steps.generate_trainset:main"
+select-items   = "steps.select_label_items:main"
 optimize       = "steps.optimize_prompts:main"
 optimize-gepa  = "steps.optimize_prompts_gepa:main"
 compare-optimizers = "steps.compare_optimizers:main"
