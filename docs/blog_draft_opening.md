@@ -131,7 +131,7 @@ For each snapshot, the pipeline runs:
 
 ```bash
 uv run collect          # arXiv + HN + RSS, no API key needed
-uv run gen-trainset     # synthetic labeled examples via Gemini Flash
+uv run select-items     # items to label by hand (docs/labeling_guide.md)
 uv run optimize         # SIMBA optimizes the domain extractor
 uv run gen-digests      # generate REPLICATOR CARDs and DECISION BRIEFs
 uv run rate             # human expert rates each card 1–5
@@ -229,7 +229,7 @@ All scripts are open and available. The full pipeline runs in about 45 minutes e
 
 ```
 collect.py              # fetch arXiv + HackerNews + RSS
-generate_trainset.py    # synthetic labeled examples (Gemini Flash)
+select_label_items.py   # items to label by hand
 optimize_prompts.py     # SIMBA optimization (DSPy + Gemini)
 generate_digests.py     # generate CARD / BRIEF per persona (LiteLLM)
 rate_cards.py           # interactive human rating CLI
