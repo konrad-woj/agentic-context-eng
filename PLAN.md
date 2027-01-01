@@ -5,9 +5,10 @@ reported noise:
 
 1. **Extraction:** does automatic prompt optimization (SIMBA, GEPA, TextGrad)
    extract facts better than simple alternatives?
-2. **Personalization:** does a playbook learned from a user's ratings make
-   their digests better than a static prompt, and better than a hand-written
-   persona note (the "skill" the blog argues against)?
+2. **Personalization:** does a playbook learned from a reader's ratings
+   make their digests better than a static prompt, a hand-written persona
+   note (the "skill" the blog argues against) and a raw log of past ratings?
+   The reader is simulated from a written taste profile (Phase 5).
 
 Earlier pipeline results (gen-trainset labels, any optimizer scores) are not
 reused: the labels were the model's own drafts, and the metric gave free
@@ -30,8 +31,9 @@ These hold for every phase, so results can't be tuned toward a conclusion:
 - Every arm runs on the same items with the same text. Every run is reported,
   including bad ones.
 - The item text the models see is checked against the collected source.
-- The token budget, the decay half-life and the hand-written notes are
-  fixed before round B and never tuned on ratings.
+- The token budget, the decay half-life, the reader profiles, the
+  hand-written notes and the simulated reader's prompt are fixed before the
+  first digest and never tuned on ratings.
 - Nothing tuned on the old model-labeled trainset (optimized prompts,
   demos) is reused: 7 of the 72 candidates also appear in it.
 
@@ -100,19 +102,41 @@ Same student model and the same 30 test items for every arm:
 
 ## Phase 5 — Personalization study (question 2)
 
-Arms, per persona; every learning arm gets the same token budget and the
-same feedback, so they differ only in how feedback is kept:
+The cards are rated by a **simulated reader**, not by a person: rating ~170
+cards by hand was too much time for the one person available. Each reader
+(Alex, Jordan) has a private taste profile written by that person before any
+digest is generated. An LLM from a different family than the digest writer
+reads the profile and rates each card 1–5 with a one-line reason. The digest
+writer never sees the profile. The result is "ACE learns a simulated reader's
+taste"; the write-up says so.
+
+| Role | Model |
+|---|---|
+| Digest writer, Reflector, Curator | gemini-3.5-flash |
+| Simulated reader | gpt-5.5 (OpenAI) |
+
+Arms, per persona; every learning arm gets the same token budget (500 tokens)
+and the same feedback (rating + reason per card), so they differ only in how
+feedback is kept:
 
 | Arm | What is added to the static prompt |
 |---|---|
 | Static | nothing |
-| Hand-written note | a short persona note, written before any rating |
-| Raw feedback log | rated cards verbatim (title, rating, comment), newest first, cut to the budget |
-| ACE playbook | bullets from an LLM Reflector + Curator, with counters and time decay |
+| Hand-written note | 3–5 lines summarising the profile as it stands before snapshot C, written by the profile's author before any rating |
+| Raw feedback log | rated cards verbatim (title, rating, reason), newest first, cut to the budget |
+| ACE playbook | entries from an LLM Reflector + Curator, with counters and time decay |
 
+- [ ] Profiles and notes: written by the user and committed before the first
+      digest. Each profile states the reader's taste and one change of taste
+      that takes effect from snapshot C (so decay has a real shift to track).
+      The note leaves that change out: it is the "just tell the system what
+      you want" baseline that ACE must beat when taste moves.
+- [ ] Same item pool for both personas and every arm: a seeded sample of 40
+      AI items per snapshot, balanced over arXiv, HackerNews and blogs.
+- [ ] One shared card layout: title, what it is, maturity, results, code
+      link, why it matters to this reader. 8 cards per digest.
 - [ ] Wire the added context into `generate_digests.py` (today playbooks are
       never read).
-- [ ] Same item pool and same card format for both personas.
 - [ ] Playbook entries: `content`, `helpful`, `harmful`, `created_in`,
       `last_confirmed_in` (snapshot). The Curator only adds entries or
       updates counters (delta edits, as in ACE), never rewrites the whole
@@ -123,18 +147,22 @@ same feedback, so they differ only in how feedback is kept:
       dropped, and the lowest go first when the budget is exceeded.
 - [ ] Rounds, so feedback accumulates and decay has something to act on:
       - A: static prompt only → rate → first playbook and first log.
-      - B: all four arms → blind rating → playbook and log updated from the
-        same B ratings.
-      - C: all four arms → blind rating.
+      - B: all four arms → rate → playbook and log updated from the same B
+        ratings.
+      - C (taste change in effect): all four arms → rate.
 - [ ] Decay ablation: also build the C playbook without decay. If the two
       prompts are identical, report that; if not, add "ACE without decay" as
       a fifth arm on C.
-- [ ] Blind rating: shuffled cards, arm hidden, one persona per session
-      (~150–200 cards, ~3 h).
-- [ ] Report per-arm mean rating with CIs; disclose who rated.
-- [ ] Limitation to report: with three snapshots, decay acts over one step
-      only, so this tests whether it does harm more than whether it helps
-      under long-term preference drift.
+- [ ] Blind rating: the reader sees one card at a time, shuffled, with no
+      arm name.
+- [ ] Reader check: the user rates 30 cards blind on a web page (random
+      sample across rounds and arms); report agreement with the simulated
+      reader (exact, within one point, Spearman). Low agreement is reported,
+      not tuned away.
+- [ ] B and C digests generated 3 times per arm; report per-arm mean rating
+      with bootstrap CIs, per persona and round, and the cost of each arm.
+- [ ] Limitations to report: simulated reader; one author of profiles;
+      three snapshots, so decay is tested on one planned change of taste.
 
 ## Phase 6 — Write-up
 

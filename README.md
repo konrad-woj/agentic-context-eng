@@ -80,7 +80,9 @@ The SIMBA-optimized prompt produces better extractions but is not required.
 ## Study with human labels (in progress)
 
 The extractor is graded against hand labels, not labels a model wrote.
-`PLAN.md` sets out the study; follow its phases.
+Digest cards are rated by a simulated reader (an OpenAI model reading a
+private taste profile), checked against 30 blind human ratings. `PLAN.md`
+sets out the study; follow its phases.
 
 ```bash
 uv run collect        # per-day arXiv, HN stories with article text
