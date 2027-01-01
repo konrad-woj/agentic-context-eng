@@ -4,7 +4,6 @@ Pipeline runner — run the full pipeline or any individual step.
 Usage:
   uv run pipeline                        # run all steps
   uv run pipeline --step collect
-  uv run pipeline --step gen-trainset
   uv run pipeline --step optimize
   uv run pipeline --step gen-digests
   uv run pipeline --step rate
@@ -22,7 +21,6 @@ import sys
 
 STEPS = [
     ("collect",       "steps.collect",            "Collect AI news snapshots"),
-    ("gen-trainset",  "steps.generate_trainset",   "Generate SIMBA training set"),
     ("optimize",      "steps.optimize_prompts",    "Optimize extraction prompt via SIMBA"),
     ("gen-digests",   "steps.generate_digests",    "Generate persona digests"),
     ("rate",          "steps.rate_cards",          "Rate digest cards interactively"),

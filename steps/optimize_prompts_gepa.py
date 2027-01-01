@@ -1,11 +1,12 @@
 """
 Prompt Optimizer — GEPA edition
 =================================
-Runs DSPy's GEPA (reflective, evolutionary prompt optimizer) on the approved
-trainset_domain.json and optimizes the same domain-level "AI Knowledge
-Extractor" that optimize_prompts.py (SIMBA) and optimize_prompts_textgrad.py
-(TextGrad) optimize — same Signature, same trainset, same metric, so all
-three are directly comparable (see compare_optimizers.py).
+Runs DSPy's GEPA (reflective, evolutionary prompt optimizer) on the train
+split of the hand-labeled items and optimizes the same domain-level "AI
+Knowledge Extractor" that optimize_prompts.py (SIMBA) and
+optimize_prompts_textgrad.py (TextGrad) optimize — same Signature, same
+items, same metric, so all three are directly comparable (see
+compare_optimizers.py).
 
 GEPA vs SIMBA:
   SIMBA samples mini-batches of hard examples and generates self-reflective
@@ -38,12 +39,9 @@ import dspy
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from lib.extraction_metric import (
-    ceiling_warning, dspy_example_to_dict, dspy_pred_to_dict, feedback_text, grounding_source,
-    score_against_expected,
-)
+from lib.extraction_metric import feedback_text, score_item
 from steps.optimize_prompts import (
-    _LM_KWARGS, _PROVIDER, ExtractorProgram, PROMPTS_DIR, STUDENT_MODEL, load_trainset,
+    _LM_KWARGS, _PROVIDER, ExtractorProgram, PROMPTS_DIR, STUDENT_MODEL, load_trainset, to_extraction,
 )
 
 load_dotenv()
@@ -70,10 +68,8 @@ GEPA_AUTO = os.environ.get("GEPA_AUTO") or "light"
 # gradient.
 
 def extraction_metric_gepa(gold, pred, trace=None, pred_name=None, pred_trace=None):
-    p = dspy_pred_to_dict(pred)
-    e = dspy_example_to_dict(gold)
-    result = score_against_expected(p, e, grounding_source(gold.title, gold.content))
-    return dspy.Prediction(score=result["score"], feedback=feedback_text(result))
+    score = score_item(to_extraction(pred), to_extraction(gold))
+    return dspy.Prediction(score=score.mean, feedback=feedback_text(score))
 
 
 # ── Run GEPA ──────────────────────────────────────────────────────────────────
@@ -110,7 +106,6 @@ def run_gepa(
     ]
     baseline_avg = sum(baseline_scores) / len(baseline_scores)
     print(f"  Baseline score (dev, n=5): {baseline_avg:.3f}")
-    if (w := ceiling_warning(baseline_avg)): print(f"  {w}")
 
     optimized = optimizer.compile(program, trainset=trainset, valset=devset)
 
@@ -160,8 +155,7 @@ def save_optimized_prompt(optimized: dspy.Module, log: dict) -> None:
             for demo in predictor.demos[:3]:
                 demo_dict = {}
                 for field in ["title", "source", "date", "content",
-                              "maturity", "benchmark", "result",
-                              "source_type", "license", "maturity_evidence"]:
+                              "maturity", "results", "github_url"]:
                     if hasattr(demo, field):
                         demo_dict[field] = getattr(demo, field)
                 if demo_dict:
@@ -214,7 +208,7 @@ def main():
     reflection_lm = dspy.LM(REFLECTION_MODEL, api_key=api_key, **_LM_KWARGS)
     dspy.configure(lm=student_lm)
 
-    print(f"\nLoading trainset...")
+    print(f"\nLoading train split...")
     trainset, devset = load_trainset()
 
     program = ExtractorProgram()

@@ -61,14 +61,12 @@ from textgrad.engine import EngineLM
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from lib.extraction_metric import (
-    ceiling_warning, feedback_text, grounding_source, parse_extraction, score_against_expected,
-)
+from lib.extraction_metric import feedback_text, parse_extraction, score_item
+from lib.labeled_items import LabeledItem, load_labeled_items, split_train_validation
 
 load_dotenv()
 
 ROOT         = Path(__file__).parent.parent
-TRAINSET_DIR = ROOT / "artifacts" / "trainset"
 PROMPTS_DIR  = ROOT / "artifacts" / "prompts"
 
 # Provider-agnostic model config, matching optimize_prompts.py/generate_digests.py.
@@ -188,18 +186,12 @@ class GeminiEngine(EngineLM):
 
 INITIAL_PROMPT = """
 Extract structured factual knowledge from an AI news item.
-Be precise. Use N/A for any field not supported by the source.
-Never hallucinate — only extract what is explicitly stated.
+Only extract what the source states; never use outside knowledge.
 
 For each item, produce:
-SOURCE_TYPE: arxiv | blog | hackernews | other
-MATURITY: research | beta | production
-BENCHMARK: benchmark or evaluation dataset named in the source, or N/A
-RESULT: numeric benchmark result or N/A
-REPLACES: what this replaces or improves, or N/A
-GITHUB_URL: GitHub repo URL if mentioned, or N/A
-LICENSE: MIT | Apache | proprietary | unclear
-MATURITY_EVIDENCE: one sentence from source justifying maturity classification
+MATURITY: research | beta | production | not_tech
+RESULTS: the work's own results on named benchmarks as (benchmark, number) pairs separated by '; ', or none
+GITHUB_URL: https://github.com/<owner>/<repo> of the work's own code, or none
 """.strip()
 
 # ── Evaluation — shared with SIMBA/GEPA (lib/extraction_metric.py) ────────────
@@ -209,29 +201,30 @@ MATURITY_EVIDENCE: one sentence from source justifying maturity classification
 # directly comparable (see compare_optimizers.py).
 
 
-def evaluate_extraction(predicted_text: str, example: dict) -> dict:
-    """
-    Ocenia jakość ekstraktu i generuje textual feedback dla TextGrad.
+def evaluate_extraction(predicted_text: str, labeled: LabeledItem) -> dict:
+    """Scores one answer and writes the feedback TextGrad back-propagates into the prompt.
 
-    Kluczowe: TextGrad backpropaguje tekstowy opis błędów — im bardziej
-    precyzyjny i actionable, tym lepszy "gradient" dla optymalizatora.
+    The more specific the feedback, the more useful the "gradient".
     """
-    pred   = parse_extraction(predicted_text)
-    source = grounding_source(example["input"]["title"], example["input"]["content"])
-    result = score_against_expected(pred, example["output"], source)
+    score = score_item(parse_extraction(predicted_text), labeled.gold)
+    return {"score": score.mean, "feedback": feedback_text(score), "issues": score.problems}
 
-    return {
-        "score":    result["score"],
-        "feedback": feedback_text(result),
-        "issues":   result["problems"],
-    }
+
+def item_prompt(item: dict) -> str:
+    """The item as the model sees it: the same inputs and full content SIMBA and GEPA get."""
+    return (
+        f"Title: {item['title']}\n"
+        f"Source: {item['source']}\n"
+        f"Date: {item['date']}\n"
+        f"Content: {item['content']}"
+    )
 
 
 # ── TextGrad optimization loop ────────────────────────────────────────────────
 
 def run_textgrad(
-    trainset: list[dict],
-    devset:   list[dict],
+    trainset: list[LabeledItem],
+    devset:   list[LabeledItem],
 ) -> tuple[str, dict]:
     """
     Uruchamia TextGrad z custom Gemini engines.
@@ -271,11 +264,7 @@ def run_textgrad(
     print(f"  Baseline (dev n=5)...")
     baseline_scores = []
     for ex in devset[:5]:
-        inp = (
-            f"Title: {ex['input']['title']}\n"
-            f"Source: {ex['input']['source']}\n"
-            f"Content: {ex['input']['content'][:500]}"
-        )
+        inp = item_prompt(ex.item)
         try:
             pred   = model(tg.Variable(inp, requires_grad=False))
             result = evaluate_extraction(pred.value, ex)
@@ -288,7 +277,6 @@ def run_textgrad(
         if baseline_scores else 0.0
     )
     print(f"  Baseline score: {baseline_avg:.3f}")
-    if (w := ceiling_warning(baseline_avg)): print(f"  {w}")
 
     import random
     random.seed(42)
@@ -311,11 +299,7 @@ def run_textgrad(
             batch_scores = []
 
             for ex in batch:
-                inp = (
-                    f"Title: {ex['input']['title']}\n"
-                    f"Source: {ex['input']['source']}\n"
-                    f"Content: {ex['input']['content'][:500]}"
-                )
+                inp = item_prompt(ex.item)
                 input_var = tg.Variable(
                     inp,
                     requires_grad    = False,
@@ -368,11 +352,7 @@ def run_textgrad(
     print(f"\n  Final eval (dev n={len(devset)})...")
     final_scores = []
     for ex in devset:
-        inp = (
-            f"Title: {ex['input']['title']}\n"
-            f"Source: {ex['input']['source']}\n"
-            f"Content: {ex['input']['content'][:500]}"
-        )
+        inp = item_prompt(ex.item)
         try:
             pred   = model(tg.Variable(inp, requires_grad=False))
             result = evaluate_extraction(pred.value, ex)
@@ -428,23 +408,9 @@ def save(optimized_prompt: str, log: dict) -> None:
 
 # ── Load trainset ─────────────────────────────────────────────────────────────
 
-def load_trainset() -> tuple[list[dict], list[dict]]:
-    import random
-    path = TRAINSET_DIR / "trainset_domain.json"
-    if not path.exists():
-        raise FileNotFoundError(
-            "Brak artifacts/trainset/trainset_domain.json\n"
-            "Uruchom najpierw: uv run gen-trainset"
-        )
-    raw      = json.loads(path.read_text())
-    approved = [e for e in raw if e.get("approved", False)]
-    if len(approved) < 8:
-        raise ValueError(f"Za mało approved przykładów: {len(approved)} (min 8)")
-
-    random.seed(42)
-    random.shuffle(approved)
-    split = max(1, int(len(approved) * 0.7))
-    return approved[:split], approved[split:]
+def load_trainset() -> tuple[list[LabeledItem], list[LabeledItem]]:
+    """Train-split items only, divided the same way as SIMBA and GEPA divide them."""
+    return split_train_validation(load_labeled_items("train"))
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────

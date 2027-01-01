@@ -9,8 +9,8 @@ experiments get appended as new numbered sections below.
 
 All three optimize the exact same thing: the domain-level "AI Knowledge
 Extractor" Signature (`steps/optimize_prompts.py::AINewsExtractor`), against
-the same `artifacts/trainset/trainset_domain.json`, scored by the same
-metric (`lib/extraction_metric.py::score_against_expected`).
+the same train split of the hand-labeled items (`lib/labeled_items.py`),
+scored by the same metric (`lib/extraction_metric.py::score_item`).
 
 Metric revision (Dec 2026): the first rubric only accepted 10 named
 benchmarks and gave full credit for N/A, so every trainset label had
@@ -21,6 +21,12 @@ benchmarks/numbers/URLs as hallucinations. Results produced with the old
 rubric (incl. `backup/trainset*`) are not comparable with new runs. That's
 deliberate — it's what makes `compare-optimizers` (§2) a fair comparison
 instead of three different rubrics in a trenchcoat.
+
+Label revision (Jan 2027): the model-written trainset was dropped for hand
+labels (`docs/labeling_guide.md`) with three fields — MATURITY (exact match),
+RESULTS (F1 over benchmark-and-number pairs) and GITHUB_URL (exact match).
+Source type, license, "replaces" and maturity evidence are no longer
+extracted or scored. Scores from before this revision are not comparable.
 
 ### SIMBA (default)
 
@@ -60,8 +66,7 @@ uv run optimize-gepa
 `heavy`, default `light`) is the cost/quality dial — each step costs a real
 `reflection_lm` call, so higher tiers cost more.
 
-Requires `artifacts/trainset/trainset_domain.json` from `uv run gen-trainset`
-first.
+Requires the hand labels and split in `artifacts/labeling/` (see `README.md`).
 
 Output: `artifacts/prompts/extractor_optimized_gepa.json`
 
@@ -107,8 +112,7 @@ registered `pyproject.toml` script — a console-script entry point would run
 inside the main project's `uv`-managed environment, which doesn't (and
 shouldn't) include `textgrad`.
 
-Requires `artifacts/trainset/trainset_domain.json` from `uv run gen-trainset`
-first.
+Requires the hand labels and split in `artifacts/labeling/` (see `README.md`).
 
 Output: `artifacts/prompts/extractor_optimized_textgrad.json`
 
@@ -127,7 +131,7 @@ a small dataset, SIMBA (or GEPA, for a broader search) is simpler.
 Discovers every `artifacts/prompts/extractor_optimized*.json` present and
 builds one table from each optimizer's own recorded `optimization_log`. This
 is valid apples-to-apples specifically *because* of §1's shared
-Signature/trainset/metric — no reconstruction or re-running needed for a fair
+Signature/items/metric — no reconstruction or re-running needed for a fair
 comparison. An experimental `--rescore` flag attempts a live re-score with a
 single shared baseline pass instead of trusting each optimizer's own
 independently-sampled baseline; it falls back to recorded values per artifact
