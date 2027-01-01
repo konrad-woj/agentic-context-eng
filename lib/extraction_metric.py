@@ -1,369 +1,276 @@
-"""
-Shared extraction metric — the single rubric every optimizer is judged by.
+"""Scores an extraction against a hand label.
 
-Used by:
-  steps/generate_trainset.py         → score_self_consistency()  (approve / flag synthetic labels)
-  steps/optimize_prompts.py  (SIMBA) → score_against_expected()
-  steps/optimize_prompts_gepa.py     → score_against_expected() + feedback_text()
-  steps/optimize_prompts_textgrad.py → score_against_expected() + feedback_text()
-  steps/compare_optimizers.py        → via optimize_prompts.extraction_metric
+The fields and their rules come from docs/labeling_guide.md:
 
-Design notes
-------------
-The first version of this rubric gave full credit for "N/A" in BENCHMARK and
-RESULT regardless of what the source said, and only accepted 10 named
-benchmarks. On real arXiv/RSS data that made N/A the correct answer almost
-every time: every trainset example ended up BENCHMARK=N/A, the baseline
-scored ~0.97, and the optimizers had nothing to learn.
+* MATURITY: one of research, beta, production, not_tech. Scored by exact match.
+* RESULTS: a list of (benchmark, number) pairs, possibly empty. Scored by F1
+  over pairs; an empty prediction for an empty label is fully correct.
+* GITHUB_URL: the work's own github.com/<owner>/<repo>, or none. Scored by
+  exact match after normalisation.
 
-This version:
-  * accepts any benchmark that is *named in the source* (KNOWN_BENCHMARKS is
-    only used to normalise spelling), so quantitative items can be labelled;
-  * scores N/A against the expected answer — missing a benchmark the label
-    has is an error, not a free point;
-  * checks grounding: a benchmark, number or GitHub URL that does not appear
-    in the source is treated as a hallucination;
-  * never lets an invalid enum (e.g. MATURITY: n/a) pass validation.
+Every prompt, optimizer and baseline writes its answer in one text format, so
+they are all parsed and scored the same way:
 
-All dicts use UPPER_CASE field names, matching the <EXTRACT> block format.
+    MATURITY: research
+    RESULTS: (ShareGPT-Video, 80.2%); (TA2T, 65.0%)
+    GITHUB_URL: none
+
+Example:
+    gold = Extraction.from_label(label_record)       # from the labeling page
+    pred = parse_extraction(model_output_text)
+    score = score_item(pred, gold)                   # per-field scores + problems
+    report = score_dataset(predictions, labels)      # per-field means over items
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from collections import Counter
+from dataclasses import dataclass, field
 
-# ── Field vocabulary ──────────────────────────────────────────────────────────
+MATURITY_VALUES = ("research", "beta", "production", "not_tech")
+FIELD_NAMES = ("maturity", "results", "github_url")
 
-FIELDS = [
-    "SOURCE_TYPE", "MATURITY", "BENCHMARK", "RESULT",
-    "REPLACES", "GITHUB_URL", "LICENSE", "MATURITY_EVIDENCE",
-]
-
-MATURITY_VALUES = {"research", "beta", "production"}
-SOURCE_TYPES    = {"arxiv", "blog", "hackernews", "other"}
-LICENSE_VALUES  = {"MIT", "Apache", "proprietary", "unclear"}
-
-# Canonical spellings for common benchmarks. Not an allow-list: any benchmark
-# named in the source is valid. Lower-cased key → canonical name.
-KNOWN_BENCHMARKS = {
-    "MMLU", "MMLU-Pro", "HumanEval", "MBPP", "GSM8K", "MATH", "SWE-bench",
-    "SWE-bench Verified", "HELM", "BIG-Bench", "BBH", "OSWorld", "WebArena",
-    "GPQA", "LiveCodeBench", "ARC-AGI", "AIME", "HellaSwag", "TruthfulQA",
-    "MT-Bench", "Arena-Hard", "TAU-bench", "Terminal-Bench", "ImageNet",
-    "COCO", "AppWorld",
+_NONE_SPELLINGS = {"", "none", "n/a", "na", "null", "-", "empty", "(empty)", "[]"}
+_BENCHMARK_FILLER = {
+    "the", "on", "benchmark", "benchmarks", "dataset", "datasets",
+    "test", "set", "eval", "evaluation", "suite", "split",
 }
-_BENCH_CANON = {b.lower(): b for b in KNOWN_BENCHMARKS}
+_GITHUB_REPO_RE = re.compile(r"github\.com/([\w.\-]+)/([\w.\-]+)", re.IGNORECASE)
+# A number not glued to a preceding letter or "@": skips "NDCG@10" and "Top-1".
+_NUMBER_RE = re.compile(r"(?<![A-Za-z@\d.])([+\-−]?\d[\d,]*(?:\.\d+)?)(\s*%)?")
+_PAIR_RE = re.compile(r"\(([^()]*)\)")
+_PAIR_SPLIT_RE = re.compile(r"^(.*?),\s*([+\-−]?\d.*)$")
 
-NA = "N/A"
-_NA_SPELLINGS = {"", "n/a", "na", "none", "null", "not mentioned", "not applicable", "-", "unknown"}
-_GENERIC_EVIDENCE = ("not mentioned", "no information", "unclear from source", "n/a", "not stated")
 
-PASS_THRESHOLD = 0.8   # used by generate_trainset for auto-approval
-CEILING        = 0.9   # baseline above this → trainset too easy to optimise against
+@dataclass(frozen=True)
+class Extraction:
+    maturity: str
+    results: tuple[tuple[str, str], ...]
+    github_url: str
+
+    @classmethod
+    def from_fields(cls, maturity: str, results: str, github_url: str) -> Extraction:
+        """Builds an extraction from the three raw field strings of the text format."""
+        return cls(
+            maturity=normalize_maturity(maturity),
+            results=parse_results(results),
+            github_url=normalize_github_url(github_url),
+        )
+
+    @classmethod
+    def from_label(cls, record: dict) -> Extraction:
+        """Builds the gold extraction from a record saved by tools/labeling/index.html."""
+        return cls(
+            maturity=normalize_maturity(record["maturity"]),
+            results=tuple((r["benchmark"].strip(), r["value"].strip()) for r in record["results"]),
+            github_url=normalize_github_url(record["github_url"]),
+        )
+
+    def text_fields(self) -> dict[str, str]:
+        """The three fields as the strings of the text format, keyed by lower-case name."""
+        return {
+            "maturity": self.maturity,
+            "results": "; ".join(f"({benchmark}, {value})" for benchmark, value in self.results) or "none",
+            "github_url": self.github_url or "none",
+        }
+
+    def to_text(self) -> str:
+        """Renders the extraction in the shared text format (used for few-shot examples)."""
+        return "\n".join(f"{name.upper()}: {value}" for name, value in self.text_fields().items())
+
+
+@dataclass(frozen=True)
+class ItemScore:
+    fields: dict[str, float]
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def mean(self) -> float:
+        return sum(self.fields.values()) / len(self.fields)
+
+
+@dataclass(frozen=True)
+class DatasetReport:
+    """Per-field scores over a set of items.
+
+    `results_f1` averages the per-item F1, so items with no results (where an
+    empty answer is correct) count. The `pairs_*` scores pool all pairs across
+    items and ignore empty-vs-empty agreement, so they show how well results
+    are actually extracted. They are None when there is nothing to divide by.
+    """
+
+    n_items: int
+    maturity_accuracy: float
+    results_f1: float
+    github_url_accuracy: float
+    pairs_precision: float | None
+    pairs_recall: float | None
+    pairs_f1: float | None
+
+    @property
+    def mean(self) -> float:
+        return (self.maturity_accuracy + self.results_f1 + self.github_url_accuracy) / 3
+
 
 # ── Normalisation ─────────────────────────────────────────────────────────────
 
 
-def _is_na(value: Any) -> bool:
-    return str(value or "").strip().strip(".").lower() in _NA_SPELLINGS
+def _is_none(value: str) -> bool:
+    return value.strip().strip(".`").lower() in _NONE_SPELLINGS
 
 
-def normalize_field(field: str, value: Any) -> str:
-    """Canonicalise one field value. Invalid enums are kept (lower-cased) so they can be flagged."""
-    v = str(value or "").strip().strip("`").strip()
-    if _is_na(v):
-        # LICENSE has no N/A — the rubric expects "unclear" instead
-        return "unclear" if field == "LICENSE" else NA
-
-    if field in ("MATURITY", "SOURCE_TYPE"):
-        v = v.lower().split()[0].strip(".,;:")
-        if field == "SOURCE_TYPE" and v in {"hn", "hacker", "hacker_news", "hackernews"}:
-            v = "hackernews"
-        return v
-
-    if field == "LICENSE":
-        low = v.lower()
-        if low.startswith("mit"):
-            return "MIT"
-        if low.startswith("apache"):
-            return "Apache"
-        if low in {"proprietary", "closed", "commercial"}:
-            return "proprietary"
-        if low == "unclear":
-            return "unclear"
-        return v  # invalid, flagged later
-
-    if field == "BENCHMARK":
-        return _BENCH_CANON.get(v.lower(), v)
-
-    if field == "GITHUB_URL":
-        m = re.search(r"github\.com/[\w.\-]+/[\w.\-]+", v)
-        return ("https://" + m.group(0).rstrip(".")) if m else v
-
-    return v
+def normalize_maturity(value: str) -> str:
+    """Lower-cases and unifies spellings; invalid values are kept so they score zero."""
+    return value.strip(" \t.`*").lower().replace("-", "_").replace(" ", "_")
 
 
-def normalize(d: dict) -> dict:
-    """Normalise an UPPER_CASE field dict; missing fields become N/A ("unclear" for LICENSE)."""
-    upper = {str(k).strip().upper().replace(" ", "_"): v for k, v in (d or {}).items()}
-    return {f: normalize_field(f, upper.get(f)) for f in FIELDS} | {
-        k: v for k, v in upper.items() if k not in FIELDS
-    }
+def normalize_github_url(value: str) -> str:
+    """Returns https://github.com/<owner>/<repo> in lower case, '' for none.
+
+    A value that is neither none nor a github.com repo (for example a
+    github.io page) is kept as given, so it can only match an identical label.
+    """
+    if _is_none(value):
+        return ""
+    match = _GITHUB_REPO_RE.search(value)
+    if not match:
+        return value.strip().lower()
+    owner, repo = match.group(1), match.group(2).rstrip(".")
+    repo = repo.removesuffix(".git")
+    return f"https://github.com/{owner}/{repo}".lower()
 
 
-# ── Parsing helpers ───────────────────────────────────────────────────────────
+def normalize_benchmark(name: str) -> str:
+    """'The SWE-bench Lite benchmark' → 'swe bench lite'."""
+    tokens = re.sub(r"[^a-z0-9]+", " ", name.lower()).split()
+    return " ".join(token for token in tokens if token not in _BENCHMARK_FILLER)
 
 
-def parse_extraction(text: str) -> dict:
-    """Parse 'FIELD: value' lines (optionally inside <EXTRACT> … </EXTRACT>) into a normalised dict."""
-    if "<EXTRACT>" in text and "</EXTRACT>" in text:
-        text = text.split("<EXTRACT>", 1)[1].split("</EXTRACT>", 1)[0]
-    raw: dict[str, str] = {}
+def primary_number(value: str) -> float | None:
+    """The number a result reports: the first percentage if there is one, else the first number.
+
+    '+7.5 NDCG@10' → 7.5, 'pass@1 of 45.2' → 45.2, '88.3% constraint compliance' → 88.3.
+    """
+    matches = list(_NUMBER_RE.finditer(value))
+    if not matches:
+        return None
+    chosen = next((m for m in matches if m.group(2)), matches[0])
+    text = chosen.group(1).replace("−", "-").replace("+", "").replace(",", "")
+    return round(float(text), 6)
+
+
+def parse_results(text: str) -> tuple[tuple[str, str], ...]:
+    """'(MMLU, 80.2%); (TA2T, 65.0%)' → (('MMLU', '80.2%'), ('TA2T', '65.0%')); 'none' → ()."""
+    if _is_none(text):
+        return ()
+    pairs = []
+    for inner in _PAIR_RE.findall(text):
+        match = _PAIR_SPLIT_RE.match(inner.strip())
+        if match:
+            pairs.append((match.group(1).strip(), match.group(2).strip()))
+    return tuple(pairs)
+
+
+def parse_extraction(text: str) -> Extraction:
+    """Parses 'FIELD: value' lines; a missing field reads as empty (an invalid maturity)."""
+    values = {"MATURITY": "", "RESULTS": "", "GITHUB_URL": ""}
     for line in text.splitlines():
-        if ":" not in line:
-            continue
-        key, _, val = line.partition(":")
+        key, separator, value = line.partition(":")
         key = key.strip().strip("*-# ").upper().replace(" ", "_")
-        if key and val.strip():
-            raw[key] = val.strip()
-    return normalize(raw)
+        if separator and key in values:
+            values[key] = value.strip(" \t*`")
+    return Extraction.from_fields(values["MATURITY"], values["RESULTS"], values["GITHUB_URL"])
 
 
-def _attrs_to_dict(obj: Any) -> dict:
-    return normalize({f: getattr(obj, f.lower(), None) for f in FIELDS})
+# ── Scoring ───────────────────────────────────────────────────────────────────
 
 
-def dspy_pred_to_dict(pred: Any) -> dict:
-    """dspy.Prediction (lower_case attributes) → normalised UPPER_CASE dict."""
-    return _attrs_to_dict(pred)
+def _pair_keys(pairs: tuple[tuple[str, str], ...]) -> Counter:
+    return Counter(
+        (normalize_benchmark(benchmark), number)
+        for benchmark, value in pairs
+        if (number := primary_number(value)) is not None
+    )
 
 
-def dspy_example_to_dict(example: Any) -> dict:
-    """dspy.Example expected outputs (lower_case attributes) → normalised UPPER_CASE dict."""
-    return _attrs_to_dict(example)
+def _matched_pairs(predicted: Extraction, gold: Extraction) -> int:
+    return sum((_pair_keys(predicted.results) & _pair_keys(gold.results)).values())
 
 
-# ── Grounding checks ──────────────────────────────────────────────────────────
-
-
-def grounding_source(title: str, content: str) -> str:
-    """Text a value must appear in to count as grounded.
-
-    The extractor sees the title as well as the content, and HN items carry
-    their headline number (e.g. "... by 98%") only in the title.
-
-    Example:
-        score_self_consistency(extract, grounding_source(item["title"], item["content"]))
-    """
-    return f"{title}\n{content}"
-
-
-def _in_source(value: str, source: str) -> bool:
-    return bool(value) and value.lower() in source.lower()
-
-
-def _numbers(text: str) -> set[str]:
-    return {n.replace(",", ".") for n in re.findall(r"\d+(?:[.,]\d+)?", text or "")}
-
-
-def _result_grounded(result: str, source: str) -> bool:
-    nums = _numbers(result)
-    return bool(nums) and nums <= _numbers(source)
-
-
-def _github_grounded(url: str, source: str) -> bool:
-    m = re.search(r"github\.com/[\w.\-]+/[\w.\-]+", url or "")
-    return bool(m) and m.group(0).lower().rstrip(".") in source.lower()
-
-
-def _evidence_ok(evidence: str) -> bool:
-    e = (evidence or "").strip()
-    return len(e) >= 20 and not any(g in e.lower() for g in _GENERIC_EVIDENCE)
-
-
-def _evidence_grounding(evidence: str, source: str) -> float:
-    """Share of the evidence's content words that occur in the source (0..1)."""
-    words = [w for w in re.findall(r"[a-z0-9]{4,}", (evidence or "").lower())]
-    if not words:
+def _f1(matched: int, n_predicted: int, n_gold: int) -> float:
+    if n_predicted == 0 and n_gold == 0:
+        return 1.0
+    if matched == 0:
         return 0.0
-    src = (source or "").lower()
-    return sum(w in src for w in words) / len(words)
+    return 2 * matched / (n_predicted + n_gold)
 
 
-# ── Rubric 1: self-consistency (no expected answer) ──────────────────────────
+def _describe(pairs: tuple[tuple[str, str], ...]) -> str:
+    return "; ".join(f"({benchmark}, {value})" for benchmark, value in pairs) or "none"
 
 
-def score_self_consistency(extract: dict, source_content: str, require_all_fields: bool = True) -> dict:
-    """
-    Validates a synthetic label on its own: enums valid, grounded values, no
-    hallucinated URLs/numbers. Used by generate_trainset to auto-approve.
+def score_item(predicted: Extraction, gold: Extraction) -> ItemScore:
+    problems = []
 
-    Returns {"score", "problems", "checks", "valid"}; valid=False means a hard
-    failure (invalid enum or hallucination) that must never be auto-approved.
-    """
-    ex = normalize(extract)
-    src = source_content or ""
-    problems: list[str] = []
-    hard_fail = False
-    score = 0.0
-    checks = 0
-
-    if require_all_fields:
-        raw_keys = {str(k).strip().upper() for k in (extract or {})}
-        missing = [f for f in FIELDS if f not in raw_keys]
-        checks += 1
-        if missing:
-            problems.append(f"Missing fields: {', '.join(missing)}")
-        else:
-            score += 1
-
-    checks += 1
-    if ex["MATURITY"] in MATURITY_VALUES:
-        score += 1
-    else:
-        hard_fail = True
-        problems.append(f"Invalid MATURITY: '{ex['MATURITY']}' (must be research/beta/production)")
-
-    checks += 1
-    if ex["SOURCE_TYPE"] in SOURCE_TYPES:
-        score += 1
-    else:
-        hard_fail = True
-        problems.append(f"Invalid SOURCE_TYPE: '{ex['SOURCE_TYPE']}'")
-
-    checks += 1
-    if ex["LICENSE"] in LICENSE_VALUES:
-        score += 1
-    else:
-        hard_fail = True
-        problems.append(f"Invalid LICENSE: '{ex['LICENSE']}' (must be MIT/Apache/proprietary/unclear)")
-
-    checks += 1
-    if ex["BENCHMARK"] == NA or _in_source(ex["BENCHMARK"], src):
-        score += 1
-    else:
-        hard_fail = True
-        problems.append(f"BENCHMARK '{ex['BENCHMARK']}' not found in source — possible hallucination")
-
-    checks += 1
-    if ex["RESULT"] == NA or _result_grounded(ex["RESULT"], src):
-        score += 1
-    else:
-        hard_fail = True
-        problems.append(f"RESULT '{ex['RESULT']}' contains numbers not in source — possible hallucination")
-
-    checks += 1
-    if ex["BENCHMARK"] != NA and ex["RESULT"] == NA and _numbers(src):
-        problems.append("BENCHMARK set but RESULT is N/A although the source contains numbers — check")
-    else:
-        score += 1
-
-    checks += 1
-    if ex["GITHUB_URL"] == NA or _github_grounded(ex["GITHUB_URL"], src):
-        score += 1
-    else:
-        hard_fail = True
-        problems.append(f"GITHUB_URL '{ex['GITHUB_URL']}' not in source — possible hallucination")
-
-    checks += 1
-    if _evidence_ok(ex["MATURITY_EVIDENCE"]):
-        score += 0.5 + 0.5 * (_evidence_grounding(ex["MATURITY_EVIDENCE"], src) >= 0.5)
-        if _evidence_grounding(ex["MATURITY_EVIDENCE"], src) < 0.5:
-            problems.append("MATURITY_EVIDENCE not grounded in source text")
-    else:
-        problems.append("MATURITY_EVIDENCE too short or generic")
-
-    return {
-        "score":    round(score / checks, 3),
-        "problems": problems,
-        "checks":   checks,
-        "valid":    not hard_fail,
-    }
-
-
-# ── Rubric 2: prediction vs expected (what the optimizers maximise) ──────────
-
-
-def _presence_match(field: str, pred: str, exp: str, src: str, grounded) -> tuple[float, str | None]:
-    """Score a field where both 'is there a value?' and 'is it the right value?' matter."""
-    p_na, e_na = pred == NA, exp == NA
-    if p_na and e_na:
-        return 1.0, None
-    if p_na and not e_na:
-        return 0.0, f"{field}: predicted N/A but the source supports '{exp}'"
-    if not grounded(pred, src):
-        return 0.0, f"{field}: '{pred}' is not supported by the source — do not invent values"
-    if e_na:
-        return 0.5, f"{field}: '{pred}' is grounded but the reference label has N/A — check relevance"
-    if pred.lower() == exp.lower() or (field == "RESULT" and _numbers(pred) & _numbers(exp)):
-        return 1.0, None
-    return 0.5, f"{field}: predicted '{pred}', expected '{exp}'"
-
-
-def score_against_expected(pred: dict, expected: dict, source_content: str) -> dict:
-    """
-    Scores a prediction against a reference label. Returns
-    {"score": 0..1, "problems": [...], "fields": {FIELD: 0..1}}.
-    """
-    p = normalize(pred)
-    e = normalize(expected)
-    src = source_content or ""
-    fields: dict[str, float] = {}
-    problems: list[str] = []
-
-    # Enums: half a point for a valid value, half for matching the label
-    for f, allowed in (("SOURCE_TYPE", SOURCE_TYPES), ("MATURITY", MATURITY_VALUES), ("LICENSE", LICENSE_VALUES)):
-        if p[f] not in allowed:
-            fields[f] = 0.0
-            problems.append(f"{f} '{p[f]}' is invalid — must be one of: {', '.join(sorted(allowed))}")
-        elif p[f] == e[f] or e[f] not in allowed:
-            fields[f] = 1.0
-        else:
-            fields[f] = 0.5
-            hint = (" Beta needs a public API/demo; production needs documented external users."
-                    if f == "MATURITY" else "")
-            problems.append(f"{f}: predicted '{p[f]}', expected '{e[f]}'.{hint}")
-
-    for f, grounded in (("BENCHMARK", _in_source), ("RESULT", _result_grounded), ("GITHUB_URL", _github_grounded)):
-        fields[f], msg = _presence_match(f, p[f], e[f], src, grounded)
-        if msg:
-            problems.append(msg)
-
-    # REPLACES: free text — reward agreeing on whether something is replaced
-    if (p["REPLACES"] == NA) == (e["REPLACES"] == NA):
-        fields["REPLACES"] = 1.0
-    else:
-        fields["REPLACES"] = 0.5
-        problems.append(f"REPLACES: predicted '{p['REPLACES']}', expected '{e['REPLACES']}'")
-
-    ev = p["MATURITY_EVIDENCE"]
-    if not _evidence_ok(ev):
-        fields["MATURITY_EVIDENCE"] = 0.0
-        problems.append("MATURITY_EVIDENCE too short or generic — quote the phrase from CONTENT that justifies maturity")
-    elif _evidence_grounding(ev, src) < 0.5:
-        fields["MATURITY_EVIDENCE"] = 0.5
-        problems.append("MATURITY_EVIDENCE is not grounded in the source — quote CONTENT, do not paraphrase loosely")
-    else:
-        fields["MATURITY_EVIDENCE"] = 1.0
-
-    score = round(sum(fields.values()) / len(fields), 3)
-    return {"score": score, "problems": problems, "fields": fields}
-
-
-def feedback_text(result: dict) -> str:
-    """Human/LLM-readable feedback — the 'textual gradient' for GEPA and TextGrad."""
-    head = f"Extraction quality score: {result['score']:.2f}/1.0."
-    if not result.get("problems"):
-        return head + "\nAll fields correct. Maintain current extraction behaviour."
-    return head + "\nIssues to fix:\n" + "\n".join(f"- {p}" for p in result["problems"])
-
-
-def ceiling_warning(baseline: float) -> str | None:
-    """Warn when the baseline leaves no headroom — optimizer comparisons are then mostly noise."""
-    if baseline >= CEILING:
-        return (
-            f"⚠  Baseline {baseline:.3f} ≥ {CEILING} — the trainset is too easy for this metric. "
-            "Improvements will be within noise; add harder examples (see review_report.md)."
+    maturity = float(predicted.maturity == gold.maturity)
+    if predicted.maturity not in MATURITY_VALUES:
+        problems.append(
+            f"MATURITY '{predicted.maturity}' is not valid; use one of: {', '.join(MATURITY_VALUES)}."
         )
-    return None
+    elif not maturity:
+        problems.append(f"MATURITY: answered '{predicted.maturity}', correct is '{gold.maturity}'.")
+
+    matched = _matched_pairs(predicted, gold)
+    results = _f1(matched, len(predicted.results), len(gold.results))
+    if results < 1.0:
+        problems.append(
+            f"RESULTS: answered {_describe(predicted.results)}; correct is {_describe(gold.results)}. "
+            "List only the work's own results on a named benchmark, with the number as written."
+        )
+
+    github_url = float(predicted.github_url == gold.github_url)
+    if not github_url:
+        problems.append(
+            f"GITHUB_URL: answered '{predicted.github_url or 'none'}', "
+            f"correct is '{gold.github_url or 'none'}'."
+        )
+
+    return ItemScore(
+        fields={"maturity": maturity, "results": results, "github_url": github_url},
+        problems=problems,
+    )
+
+
+def score_dataset(predictions: list[Extraction], labels: list[Extraction]) -> DatasetReport:
+    if len(predictions) != len(labels) or not labels:
+        raise ValueError(f"need equal, non-empty lists; got {len(predictions)} and {len(labels)}")
+    scores = [score_item(p, g) for p, g in zip(predictions, labels, strict=True)]
+    matched = sum(_matched_pairs(p, g) for p, g in zip(predictions, labels, strict=True))
+    n_predicted = sum(len(p.results) for p in predictions)
+    n_gold = sum(len(g.results) for g in labels)
+
+    precision = matched / n_predicted if n_predicted else None
+    recall = matched / n_gold if n_gold else None
+    pairs_f1 = 2 * matched / (n_predicted + n_gold) if n_predicted + n_gold else None
+
+    def field_mean(name: str) -> float:
+        return sum(s.fields[name] for s in scores) / len(scores)
+
+    return DatasetReport(
+        n_items=len(scores),
+        maturity_accuracy=field_mean("maturity"),
+        results_f1=field_mean("results"),
+        github_url_accuracy=field_mean("github_url"),
+        pairs_precision=precision,
+        pairs_recall=recall,
+        pairs_f1=pairs_f1,
+    )
+
+
+def feedback_text(score: ItemScore) -> str:
+    """Readable feedback on one item: what GEPA reflects on and TextGrad back-propagates."""
+    head = f"Score {score.mean:.2f} of 1.00."
+    if not score.problems:
+        return head + " All three fields are correct."
+    return head + "\n" + "\n".join(f"- {problem}" for problem in score.problems)

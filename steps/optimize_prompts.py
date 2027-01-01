@@ -1,8 +1,9 @@
 """
 Prompt Optimizer — SIMBA edition
 ==================================
-Runs SIMBA on the approved trainset_domain.json and optimizes
-the domain-level "AI Knowledge Extractor" prompt.
+Runs SIMBA on the train split of the hand-labeled items and optimizes
+the domain-level "AI Knowledge Extractor" prompt. The test split is never
+loaded here.
 
 SIMBA (Stochastic Mini-Batch Ascent) outperforms MIPROv2 on small
 datasets (15–30 examples) — it iterates locally instead of searching
@@ -22,7 +23,6 @@ if the file exists; otherwise it falls back to the hardcoded prompt.
 
 import json
 import os
-import random
 import sys
 import textwrap
 from datetime import datetime, timezone
@@ -32,14 +32,12 @@ import dspy
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from lib.extraction_metric import (
-    ceiling_warning, dspy_example_to_dict, dspy_pred_to_dict, grounding_source, score_against_expected,
-)
+from lib.extraction_metric import Extraction, score_item
+from lib.labeled_items import LabeledItem, load_labeled_items, split_train_validation
 
 load_dotenv()
 
 ROOT         = Path(__file__).parent.parent
-TRAINSET_DIR = ROOT / "artifacts" / "trainset"
 PROMPTS_DIR  = ROOT / "artifacts" / "prompts"
 
 # ── DSPy setup ────────────────────────────────────────────────────────────────
@@ -73,24 +71,19 @@ STUDENT_MODEL   = _MODEL
 class AINewsExtractor(dspy.Signature):
     """
     Extract structured factual knowledge from an AI news item.
-    Be precise. Use N/A for any field not supported by the source.
-    Never hallucinate — only extract what is explicitly stated.
+    Only extract what the source states; never use outside knowledge.
     """
     title:   str = dspy.InputField(desc="Title of the AI news item")
-    source:  str = dspy.InputField(desc="Source name and type (arXiv, blog, HN)")
+    source:  str = dspy.InputField(desc="Source name (arXiv, a blog, HackerNews)")
     date:    str = dspy.InputField(desc="Publication date")
     content: str = dspy.InputField(desc="Full content or abstract of the item")
 
-    source_type:       str = dspy.OutputField(desc="One of: arxiv | blog | hackernews | other")
-    maturity:          str = dspy.OutputField(desc="One of: research | beta | production")
-    benchmark:         str = dspy.OutputField(desc="Benchmark or evaluation dataset named in the source, or N/A if none is reported")
-    result:            str = dspy.OutputField(desc="Numeric benchmark result or N/A")
-    replaces:          str = dspy.OutputField(desc="What this replaces or improves, or N/A")
-    github_url:        str = dspy.OutputField(desc="GitHub repo URL if mentioned, or N/A")
-    license:           str = dspy.OutputField(desc="One of: MIT | Apache | proprietary | unclear")
-    maturity_evidence: str = dspy.OutputField(
-        desc="One sentence quoting or paraphrasing source text that justifies maturity classification"
+    maturity:   str = dspy.OutputField(desc="One of: research | beta | production | not_tech")
+    results:    str = dspy.OutputField(
+        desc="The work's own results on named benchmarks as (benchmark, number) pairs "
+             "separated by '; ', e.g. (MMLU, 80.2%); (GSM8K, 91.0%). Write none if there are none."
     )
+    github_url: str = dspy.OutputField(desc="https://github.com/<owner>/<repo> of the work's own code, or none")
 
 
 # ── DSPy Program ──────────────────────────────────────────────────────────────
@@ -107,76 +100,37 @@ class ExtractorProgram(dspy.Module):
 
 # ── Metric — what SIMBA optimizes ─────────────────────────────────────────────
 #
-# Field constants and scoring logic live in lib/extraction_metric.py, shared
-# with optimize_prompts_gepa.py and optimize_prompts_textgrad.py so all three
-# optimizers are judged by the exact same rubric and their results are
-# directly comparable (see compare_optimizers.py).
+# Scoring lives in lib/extraction_metric.py, shared with GEPA and TextGrad, so
+# all three optimizers are judged by the same rules (see compare_optimizers.py).
+
+
+def to_extraction(fields) -> Extraction:
+    """A dspy.Example or dspy.Prediction's three output fields → Extraction."""
+    return Extraction.from_fields(fields.maturity, fields.results, fields.github_url)
 
 
 def extraction_metric(example: dspy.Example, prediction, trace=None) -> float:
-    """Factual quality metric for the extraction. See lib/extraction_metric.py."""
-    pred = dspy_pred_to_dict(prediction)
-    exp  = dspy_example_to_dict(example)
-    return score_against_expected(pred, exp, grounding_source(example.title, example.content))["score"]
+    return score_item(to_extraction(prediction), to_extraction(example)).mean
 
 
 # ── Load trainset ─────────────────────────────────────────────────────────────
 
+def to_example(labeled: LabeledItem) -> dspy.Example:
+    item = labeled.item
+    return dspy.Example(
+        title   = item["title"],
+        source  = item["source"],
+        date    = item["date"],
+        content = item["content"],
+        **labeled.gold.text_fields(),
+    ).with_inputs("title", "source", "date", "content")
+
+
 def load_trainset() -> tuple[list[dspy.Example], list[dspy.Example]]:
-    """
-    Loads approved examples from trainset_domain.json.
-    Splits into train (70%) and dev (30%) for SIMBA.
-    """
-    path = TRAINSET_DIR / "trainset_domain.json"
-    if not path.exists():
-        raise FileNotFoundError(
-            "trainset/trainset_domain.json not found\n"
-            "Run first: uv run gen-trainset"
-        )
-
-    raw      = json.loads(path.read_text())
-    approved = [e for e in raw if e.get("approved", False)]
-
-    if len(approved) < 10:
-        raise ValueError(
-            f"Too few approved examples: {len(approved)} (minimum 10).\n"
-            "Check trainset/review_report.md and approve more examples."
-        )
-
-    examples = []
-    for e in approved:
-        inp = e["input"]
-        out = e["output"]
-        examples.append(
-            dspy.Example(
-                # Inputs
-                title   = inp["title"],
-                source  = inp["source"],
-                date    = inp.get("date", ""),
-                content = inp["content"],
-                # Expected outputs
-                source_type       = out.get("SOURCE_TYPE", "other").lower(),
-                maturity          = out.get("MATURITY", "research").lower(),
-                benchmark         = out.get("BENCHMARK", "N/A"),
-                result            = out.get("RESULT", "N/A"),
-                replaces          = out.get("REPLACES", "N/A"),
-                github_url        = out.get("GITHUB_URL", "N/A"),
-                license           = out.get("LICENSE", "unclear"),
-                maturity_evidence = out.get("MATURITY_EVIDENCE", ""),
-            ).with_inputs("title", "source", "date", "content")
-        )
-
-    random.seed(42)
-    random.shuffle(examples)
-
-    split    = max(1, int(len(examples) * 0.7))
-    trainset = examples[:split]
-    devset   = examples[split:]
-
-    print(f"  Approved examples: {len(approved)}")
-    print(f"  Train: {len(trainset)} | Dev: {len(devset)}")
-
-    return trainset, devset
+    """Train-split items, divided into items SIMBA tunes on and items that check progress."""
+    tune, validate = split_train_validation(load_labeled_items("train"))
+    print(f"  Tune: {len(tune)} | Validate: {len(validate)}")
+    return [to_example(x) for x in tune], [to_example(x) for x in validate]
 
 
 # ── Run SIMBA ─────────────────────────────────────────────────────────────────
@@ -220,7 +174,6 @@ def run_simba(
     ]
     baseline_avg = sum(baseline_scores) / len(baseline_scores)
     print(f"  Baseline score (dev, n=5): {baseline_avg:.3f}")
-    if (w := ceiling_warning(baseline_avg)): print(f"  {w}")
 
     optimized = optimizer.compile(
         program,
@@ -272,8 +225,7 @@ def save_optimized_prompt(
             for demo in predictor.demos[:3]:
                 demo_dict = {}
                 for field in ["title", "source", "date", "content",
-                               "maturity", "benchmark", "result",
-                               "source_type", "license", "maturity_evidence"]:
+                              "maturity", "results", "github_url"]:
                     if hasattr(demo, field):
                         demo_dict[field] = getattr(demo, field)
                 if demo_dict:
@@ -313,8 +265,7 @@ def write_before_after(
 
     original_instructions = textwrap.dedent("""
         Extract structured factual knowledge from an AI news item.
-        Be precise. Use N/A for any field not supported by the source.
-        Never hallucinate — only extract what is explicitly stated.
+        Only extract what the source states; never use outside knowledge.
     """).strip()
 
     lines = [
@@ -355,7 +306,7 @@ def write_before_after(
                 f"### Example {i}",
                 f"- Title: {demo.get('title', '?')[:60]}",
                 f"- Maturity: {demo.get('maturity', '?')}",
-                f"- Benchmark: {demo.get('benchmark', '?')} → {demo.get('result', '?')}",
+                f"- Results: {demo.get('results', '?')}",
                 "",
             ]
 
@@ -374,8 +325,8 @@ def write_before_after(
         (
             "ACE then personalizes on top of this optimized extractor: "
             "Alex sees a REPLICATOR CARD, Jordan sees a DECISION BRIEF. "
-            "The domain knowledge (maturity, benchmarks, what it replaces) "
-            "comes from SIMBA. The persona lens comes from ACE."
+            "The extracted facts (maturity, benchmark results, GitHub link) "
+            "come from SIMBA. The persona lens comes from ACE."
         ),
     ]
 
@@ -416,7 +367,7 @@ def main():
     optimizer_lm = dspy.LM(OPTIMIZER_MODEL, api_key=api_key, **_LM_KWARGS)
     dspy.configure(lm=student_lm)
 
-    print(f"\nLoading trainset...")
+    print(f"\nLoading train split...")
     trainset, devset = load_trainset()
 
     program = ExtractorProgram()

@@ -550,7 +550,7 @@ def main():
         time.sleep(2)
 
     print("\n\n✅ All snapshots collected → ./data/")
-    print("Next step: uv run gen-trainset")
+    print("Next step: uv run select-items")
 
 
 if __name__ == "__main__":

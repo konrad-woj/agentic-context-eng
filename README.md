@@ -20,11 +20,13 @@ steps/        — pipeline step scripts (collect, train, optimize, digest, rate,
   optimize_prompts_textgrad.py  — TextGrad optimizer (alternative, standalone PEP 723 script)
   compare_optimizers.py         — compares SIMBA/GEPA/TextGrad results (uv run compare-optimizers)
 lib/          — shared library code
-  extraction_metric.py — canonical scoring rubric used by every optimizer above
+  extraction_metric.py — scores an extraction against a hand label, used by every optimizer above
+  labeled_items.py     — reads the hand-labeled items, one split at a time
+  regex_baseline.py    — no-LLM extraction baseline
   ace_two_layer.py, mipro_ace_pipeline.py — ACE reference architecture (see "ACE library" below)
 artifacts/    — all generated data (gitignored)
   data/       — collected AI news snapshots
-  trainset/   — SIMBA/GEPA/TextGrad training examples + review report
+  labeling/   — items to label, exported labels, train/test split
   prompts/    — optimized extraction prompts (one file per optimizer) + optimizer_comparison.md
   digests/    — generated persona digests
   ratings/    — interactive ratings
@@ -46,7 +48,6 @@ Or run individual steps:
 
 ```bash
 uv run pipeline --step collect
-uv run pipeline --step gen-trainset
 uv run pipeline --step optimize
 uv run pipeline --step gen-digests
 uv run pipeline --step rate
@@ -63,28 +64,23 @@ Individual step commands still work too:
 
 ```bash
 uv run collect        # → artifacts/data/snapshot_*.json
-uv run gen-trainset   # → artifacts/trainset/trainset_domain.json
+uv run select-items   # → artifacts/labeling/items.json (then label them by hand)
 uv run optimize       # → artifacts/prompts/extractor_optimized.json
 uv run gen-digests    # → artifacts/digests/*.json  (6 files: 3 snapshots × 2 personas)
 uv run rate           # interactive TUI — ~30 min, saves progress on quit
 uv run score          # → artifacts/scores/playbook_diff.json + artifacts/playbooks/*.json
 ```
 
-After `gen-trainset`, review `artifacts/trainset/review_report.md` and set
-`"approved": false` for any bad examples in `artifacts/trainset/trainset_domain.json`
-before running `optimize`. Check its **Label diversity** section first: if a field
-is N/A in more than 80% of approved examples, or the optimizer prints a baseline
-≥ 0.9, the trainset is too easy and optimizer comparisons will be noise.
-Labels with an invalid enum value or an ungrounded benchmark/number/URL are never
-auto-approved.
+`optimize` needs the hand labels and the train/test split (see the next
+section); it reads only the train split.
 
 `gen-digests` falls back to a hardcoded prompt if `optimize` hasn't been run.
 The SIMBA-optimized prompt produces better extractions but is not required.
 
 ## Study with human labels (in progress)
 
-The pipeline above grades the extractor against labels the same model wrote.
-`PLAN.md` replaces that with a study on human labels; follow its phases.
+The extractor is graded against hand labels, not labels a model wrote.
+`PLAN.md` sets out the study; follow its phases.
 
 ```bash
 uv run collect        # per-day arXiv, HN stories with article text
@@ -93,6 +89,18 @@ uv run select-items   # → artifacts/labeling/items.json (72 candidates, balanc
 
 Label the items in the labeling page (`tools/labeling/index.html`, published
 as an artifact with its own storage), following `docs/labeling_guide.md`.
+Export the saved labels to `artifacts/labeling/labels.json` and draw the
+train/test split into `artifacts/labeling/split.json`.
+
+The scorer (`lib/extraction_metric.py`) grades MATURITY by exact match,
+RESULTS by F1 over (benchmark, number) pairs and GITHUB_URL by exact match,
+and reports each field separately:
+
+```python
+from lib.extraction_metric import parse_extraction, score_dataset
+report = score_dataset([parse_extraction(text) for text in outputs], [x.gold for x in items])
+report.maturity_accuracy, report.results_f1, report.pairs_recall, report.github_url_accuracy
+```
 
 ## Alternative prompt optimizers
 
@@ -106,9 +114,9 @@ uv run steps/optimize_prompts_textgrad.py    # TextGrad — textual backpropagat
 uv run compare-optimizers                    # compares whichever of the above have been run
 ```
 
-All three read the same `artifacts/trainset/trainset_domain.json` and are
-scored by the same metric (`lib/extraction_metric.py`), so their results are
-directly comparable. `gen-digests` defaults to SIMBA's output; set
+All three tune on the same train split of the hand labels and are scored by
+the same metric (`lib/extraction_metric.py`), so their results are directly
+comparable. `gen-digests` defaults to SIMBA's output; set
 `PROMPT_SOURCE=gepa` or `PROMPT_SOURCE=textgrad` to use a different
 optimizer's result instead.
 

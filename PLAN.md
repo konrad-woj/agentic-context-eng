@@ -67,14 +67,22 @@ These hold for every phase, so results can't be tuned toward a conclusion:
 - [ ] Main labeler labels the items from scratch (~2 h).
 - [ ] Second labeler (different model family, blind) labels 20 of them;
       report per-field agreement and fix the guide where it is below ~80%.
+- [ ] Export the saved labels to `artifacts/labeling/labels.json`; draw the
+      train/test split once into `artifacts/labeling/split.json`
+      (`{"train": [keys], "test": [keys]}`, read by `lib/labeled_items.py`).
 
 ## Phase 3 — Metric
 
-- [ ] Rewrite `lib/extraction_metric.py` for the new schema: MATURITY
+- [x] Rewrite `lib/extraction_metric.py` for the new schema: MATURITY
       accuracy, RESULTS pair F1 (benchmark name + numbers), GITHUB_URL exact.
-      No free fields. Report per-field scores, not only the mean.
-- [ ] Tests for the scoring rules, including a no-LLM regex baseline that must
-      score clearly below a good prompt.
+      No free fields. Report per-field scores, not only the mean; pooled pair
+      precision/recall show whether results are found at all.
+- [x] Tests for the scoring rules and the no-LLM regex baseline
+      (`lib/regex_baseline.py`), checked on the guide's worked examples.
+      Whether it scores clearly below a good prompt is measured in Phase 4.
+- [x] SIMBA, GEPA, TextGrad and compare-optimizers use the new schema and
+      read only the train split; `gen-trainset` (model-written labels) is
+      removed. TextGrad now sees the full item text like the other two.
 
 ## Phase 4 — Extraction study (question 1)
 

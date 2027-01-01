@@ -6,12 +6,11 @@ side-by-side comparison table.
 
 Default mode reads each optimizer's own recorded optimization_log (no API
 calls, free, instant). This is valid apples-to-apples because all three
-optimizers now share the exact same metric (lib/extraction_metric.py) and
-the exact same trainset/devset split (same trainset_domain.json, same
-random.seed(42) 70/30 split via steps/optimize_prompts.py::load_trainset,
-reused directly by optimize_prompts_gepa.py and mirrored by
-optimize_prompts_textgrad.py) — so "optimized_score" already means the same
-thing across all three.
+optimizers share the same metric (lib/extraction_metric.py) and the same
+tune/validate division of the train split (lib/labeled_items.py, seeded) — so
+"optimized_score" means the same thing across all three. These are
+validation scores; the final comparison on the held-out test split is a
+separate step (PLAN.md, Phase 4).
 
 --rescore attempts a live re-score against the full devset with one shared
 baseline pass, instead of trusting each optimizer's own (independently
@@ -144,7 +143,7 @@ def write_report(rows: list[dict]) -> Path:
         "# Optimizer Comparison — SIMBA vs GEPA vs TextGrad",
         "",
         "All three optimize the same domain-extraction Signature against the",
-        "same trainset/devset split, scored by the same metric "
+        "same tune/validate division of the train split, scored by the same metric "
         "(lib/extraction_metric.py) — see EXPERIMENT.md for details.",
         "",
         "| Optimizer | Models (student / compile / reflect) | Baseline | Optimized | Δ | Notes |",
@@ -161,7 +160,7 @@ def write_report(rows: list[dict]) -> Path:
         "run (small live-LLM sample, `devset[:5]`) — expect minor variance "
         "from sampling noise, not a methodology difference. Optimized scores "
         "are directly comparable since all three share the same metric and "
-        "trainset split.",
+        "validation items.",
     ]
 
     path = PROMPTS_DIR / "optimizer_comparison.md"
