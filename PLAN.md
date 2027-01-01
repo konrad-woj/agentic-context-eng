@@ -39,7 +39,7 @@ These hold for every phase, so results can't be tuned toward a conclusion:
 
 ## Phase 0 — Agree the label definition
 
-- [ ] `docs/labeling_guide.md`: 3 scored fields (MATURITY with `not_tech`,
+- [x] `docs/labeling_guide.md`: 3 scored fields (MATURITY with `not_tech`,
       RESULTS as a list of benchmark/number pairs, GITHUB_URL).
 - [x] Decided: the author labels via a small private web page; no second
       human is available, so a different model family labels 20 items
@@ -131,36 +131,42 @@ feedback is kept:
       that takes effect from snapshot C (so decay has a real shift to track).
       The note leaves that change out: it is the "just tell the system what
       you want" baseline that ACE must beat when taste moves.
-- [ ] Same item pool for both personas and every arm: a seeded sample of 40
-      AI items per snapshot, balanced over arXiv, HackerNews and blogs.
-- [ ] One shared card layout: title, what it is, maturity, results, code
+- [x] Same item pool for both personas and every arm: a seeded sample of 39
+      AI items per snapshot, 13 each from arXiv, HackerNews and blogs
+      (`lib/digest_cards.py`).
+- [x] One shared card layout: title, what it is, maturity, results, code
       link, why it matters to this reader. 8 cards per digest.
-- [ ] Wire the added context into `generate_digests.py` (today playbooks are
-      never read).
-- [ ] Playbook entries: `content`, `helpful`, `harmful`, `created_in`,
+- [x] The added context reaches the prompt: `steps/run_study_round.py`
+      writes the study's digests (the older `generate_digests.py` is not
+      used by the study).
+- [x] Playbook entries: `content`, `helpful`, `harmful`, `created_in`,
       `last_confirmed_in` (snapshot). The Curator only adds entries or
       updates counters (delta edits, as in ACE), never rewrites the whole
       playbook; a rating that contradicts an entry counts as harmful.
-- [ ] Time decay: an entry's weight is `(helpful − harmful) × 0.5^age`, where
+- [x] Time decay: an entry's weight is `(helpful − harmful) × 0.5^age`, where
       `age` is the number of snapshots since it was last confirmed (half-life:
       one snapshot). Entries are ordered by weight; those at or below zero are
       dropped, and the lowest go first when the budget is exceeded.
-- [ ] Rounds, so feedback accumulates and decay has something to act on:
+- [x] Rounds, so feedback accumulates and decay has something to act on
+      (`uv run study-round A|B|C`). Every digest is written 3 times per arm;
+      all rated cards of a round are the feedback for both the log and the
+      playbook:
       - A: static prompt only → rate → first playbook and first log.
       - B: all four arms → rate → playbook and log updated from the same B
         ratings.
       - C (taste change in effect): all four arms → rate.
-- [ ] Decay ablation: also build the C playbook without decay. If the two
-      prompts are identical, report that; if not, add "ACE without decay" as
-      a fifth arm on C.
-- [ ] Blind rating: the reader sees one card at a time, shuffled, with no
-      arm name.
+- [x] Decay ablation: the C prompt is also rendered without decay; if it
+      differs, "ACE without decay" (`ace_no_decay`) runs as a fifth arm on C.
+- [x] Blind rating: the reader sees one card at a time, with no arm name
+      and no item key (`lib/simulated_reader.py`).
 - [ ] Reader check: the user rates 30 cards blind on a web page (random
       sample across rounds and arms); report agreement with the simulated
       reader (exact, within one point, Spearman). Low agreement is reported,
       not tuned away.
-- [ ] B and C digests generated 3 times per arm; report per-arm mean rating
-      with bootstrap CIs, per persona and round, and the cost of each arm.
+- [x] Report per-arm mean rating with bootstrap CIs, per persona and round,
+      the mean of each run, and the tokens of each arm and of learning the
+      playbook (`uv run study-report`).
+- [ ] Run rounds A, B and C once the profiles and notes are committed.
 - [ ] Limitations to report: simulated reader; one author of profiles;
       three snapshots, so decay is tested on one planned change of taste.
 

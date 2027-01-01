@@ -19,10 +19,17 @@ steps/        — pipeline step scripts (collect, train, optimize, digest, rate,
   optimize_prompts_gepa.py      — GEPA optimizer (alternative, uv run optimize-gepa)
   optimize_prompts_textgrad.py  — TextGrad optimizer (alternative, standalone PEP 723 script)
   compare_optimizers.py         — compares SIMBA/GEPA/TextGrad results (uv run compare-optimizers)
+  run_study_round.py            — one round of the personalization study (uv run study-round A|B|C)
+  report_study.py               — ratings per arm with bootstrap intervals (uv run study-report)
 lib/          — shared library code
   extraction_metric.py — scores an extraction against a hand label, used by every optimizer above
   labeled_items.py     — reads the hand-labeled items, one split at a time
   regex_baseline.py    — no-LLM extraction baseline
+  llm.py               — the study's two models: Gemini writer, OpenAI simulated reader
+  digest_cards.py      — shared item pool, card layout and digest prompt for every arm
+  playbook.py          — ACE playbook: Reflector, Curator, counters, time decay; raw feedback log
+  simulated_reader.py  — rates cards from a reader's private taste profile
+personas/     — reader taste profiles and hand-written notes (written before any digest)
   ace_two_layer.py, mipro_ace_pipeline.py — ACE reference architecture (see "ACE library" below)
 artifacts/    — all generated data (gitignored)
   data/       — collected AI news snapshots
@@ -31,6 +38,7 @@ artifacts/    — all generated data (gitignored)
   digests/    — generated persona digests
   ratings/    — interactive ratings
   scores/     — feedback scores + playbooks
+  study/      — personalization study: pools, digests, ratings, playbooks, report.md
 docs/         — blog draft, reference docs
 EXPERIMENT.md — log of alternative approaches tried on this branch (optimizers, ACE architecture)
 pipeline.py   — pipeline runner
@@ -104,6 +112,20 @@ report = score_dataset([parse_extraction(text) for text in outputs], [x.gold for
 report.maturity_accuracy, report.results_f1, report.pairs_recall, report.github_url_accuracy
 ```
 
+The personalization study compares four ways of adding what is known about a
+reader to the digest prompt: nothing, a hand-written note, a raw log of past
+ratings, and an ACE playbook with time decay. It needs, per reader,
+`personas/<reader>_profile.md` (sections `## Taste` and `## From March 2026`)
+and `personas/<reader>_note.md`, and an OpenAI key for the simulated reader
+(injected by the network proxy, or `OPENAI_API_KEY`):
+
+```bash
+uv run study-round A    # static prompt only; ratings build the first playbook
+uv run study-round B    # all arms, 3 runs each; playbook updated
+uv run study-round C    # all arms, taste change in effect
+uv run study-report     # → artifacts/study/report.md
+```
+
 ## Alternative prompt optimizers
 
 SIMBA is the pipeline default, but two alternatives are available for
@@ -168,4 +190,6 @@ uv pip install /tmp/ace
 ```
 
 The main pipeline (`collect` → `score`) does **not** require ACE.
-Only the reference architecture files in `lib/` need it.
+Only the reference architecture files in `lib/` need it. The personalization
+study does not use this library either: its Reflector and Curator are in
+`lib/playbook.py`.

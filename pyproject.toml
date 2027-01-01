@@ -28,6 +28,8 @@ compare-optimizers = "steps.compare_optimizers:main"
 gen-digests    = "steps.generate_digests:main"
 rate           = "steps.rate_cards:main"
 score          = "steps.score_feedback:main"
+study-round    = "steps.run_study_round:main"
+study-report   = "steps.report_study:main"
 pipeline       = "pipeline:main"
 
 [build-system]
